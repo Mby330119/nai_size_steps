@@ -1,0 +1,22 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# 测试产生的临时文件
+tests/_tmp/
+tests/_*/
+*.tmp
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# 本地打包产物（分享包不进仓库）
+dist/
+*.zip
