@@ -9,8 +9,19 @@
 
 ## 它长什么样
 
-> 截图待补：把节点全貌、角色卡位置地图、关于页各截一张放进 `docs/`。
-> （没有图的项目页几乎没人点进来 —— 这是当前最该补的一件事。）
+**节点全貌** —— 正面提示词框右上角一颗胶囊，底部是预估 / 测试连接 / `i`（关于）：
+
+![节点全貌](docs/01-节点全貌.png)
+
+**角色卡与位置地图** —— 一人一卡，上边列号、左边行号，点格子定中心点：
+
+![角色卡与位置地图](docs/02-角色卡与位置地图.png)
+
+**运行那一组已精简** —— 只留那颗大运行键（批次数量 / 下拉箭头 / 齿轮都隐藏了，
+开关在 `web/js/nai_quick.js` 顶部的 `QUEUE_TRIM`）：
+
+![运行键精简后](docs/03-运行键精简后.png)
+
 
 节点上一眼看全的信息：
 
@@ -36,12 +47,24 @@ git clone <这个仓库的地址> nai_size_steps
 出图请求由另一个插件负责，**不装它这个插件点了队列会报错**：
 
 - **`ComfyUI-NovelAI-Cloud`** —— NovelAI 的 API 客户端，作者 Bigesila-B（MIT）
-  https://github.com/Bigesila-B/ComfyUI-NovelAI-Cloud
 
 ```bash
 cd ComfyUI/custom_nodes
-git clone https://github.com/Bigesila-B/ComfyUI-NovelAI-Cloud
+# 建议用这个 fork：我在上游基础上修了两个会把人卡住的毛病（见下）
+git clone https://github.com/Mby330119/ComfyUI-NovelAI-Cloud
+# 或者原版：
+# git clone https://github.com/Bigesila-B/ComfyUI-NovelAI-Cloud
 ```
+
+**为什么建议用这个 fork**（相对上游 v1.0.1 只改了 5 个 Python 文件）：
+
+| 修的东西 | 不修会怎样 |
+|---|---|
+| 日志编码兜底（`_say()`） | 控制台是 GBK 的机器上，日志里出现 `²` 这类字符会让 **print 抛异常 → 出图线程直接死掉 → 任务永远卡在 0%**，还没有任何报错 |
+| 429 并发锁重试（150 秒预算） | 上一次生成没结束时服务器返回 429，原版只等十几秒就放弃，报一句看不懂的错 |
+| 一至两张参考图 + 原样回传官方 PNG | 参考图与 PNG 隐写信息的处理更完整 |
+
+不想用 fork 也能跑，但上面两条修复就没有了。
 
 > 本插件**不修改**那个仓库，只调用它的 Python 接口（`/nai_cloud/check`、生成、保存）。
 > 版权与许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
