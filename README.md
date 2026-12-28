@@ -1,5 +1,7 @@
 # nai_size_steps —— NAI 云端版（ComfyUI 插件）
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+
 把 NovelAI 云端出图接进 ComfyUI：**快捷词库**、**角色卡（分角色提示词 + 位置地图）**、
 **参考图**、实时 **Anlas 预估与余额**，以及一排"换人 / 换场景"用的小按钮。
 
