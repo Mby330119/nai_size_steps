@@ -12,11 +12,10 @@ SETUP_DIR.mkdir(parents=True, exist_ok=True)
 SETUP_DIR_S = str(SETUP_DIR)
 
 # -*- coding: utf-8 -*-
-r"""并发锁（429 Concurrent generation is locked）的重试策略自测。
+r"""429（含 Concurrent generation is locked）不再等待/重试的策略自测。
 
-   2026-09-27 现场：服务器说"上一次生成还没结束"，而插件一共只等 15 秒就放弃，
-   于是紧接着的点击全部失败。现在锁的等待单独给预算（_LOCK_WAIT 秒，5 秒一探），
-   而且不占用别的错误的尝试次数。
+   现场：服务器说"上一次生成还没结束"，现在不再等待（_LOCK_WAIT=0），
+   请求一次就把人话错误抛出来，由用户重新点一次。
 
    为了跑得快：把 time.sleep / time.time 和 _http_retry_net 都打桩，用假时钟推进。
 
@@ -101,36 +100,34 @@ def run_case(responses, attempts=5):
 
 LOCK = '{"statusCode":429,"message":"Concurrent generation is locked"}'
 
-print("=== 1. 锁了 40 秒后放开 → 应该一直等到成功，而不是 15 秒就放弃 ===")
+print("=== 1. 锁了 40 秒后放开 → 现在不等待，立刻报人话 ===")
 responses = [(429, LOCK)] * 8 + [("ok",)]
 err, calls, waited, reached = run_case(responses)
-check("最终没有报错（等到锁放开、出图成功）", err is None and reached, str(err))
-check("确实等了 40 秒左右（以前 15 秒就放弃了）", 35 <= waited <= 45, f"等了 {waited} 秒")
-check("每 5 秒探一次", calls == 9, f"请求 {calls} 次")
+check("锁不等待：直接报错", err is not None and not reached, str(err))
+check("等了 0 秒（_LOCK_WAIT=0）", waited == 0, f"等了 {waited} 秒")
+check("只请求 1 次就放弃", calls == 1, f"请求 {calls} 次")
 
-print("\n=== 2. 锁一直不放 → 等满预算后给出人话，而不是甩一串 JSON ===")
+print("\n=== 2. 锁一直不放 → 仍是一句人话，而不是甩一串 JSON ===")
 err, calls, waited, reached = run_case([(429, LOCK)])
-check("等满了 _LOCK_WAIT 秒", waited >= nai_api._LOCK_WAIT, f"等了 {waited} 秒"
+check("不等待（预算 0 秒）", waited == 0, f"等了 {waited} 秒"
       f"（预算 {nai_api._LOCK_WAIT}）")
 check("报错是人话（说清是上一次没结束 + 怎么办）",
       err is not None and "上一次生成" in str(err) and "重新点一次" in str(err),
       str(err)[:90] if err else "没有报错")
-check("没有无限等下去", calls <= int(nai_api._LOCK_WAIT / nai_api._LOCK_STEP) + 2,
-      f"请求 {calls} 次")
+check("没有无限等下去", calls == 1, f"请求 {calls} 次")
 
-print("\n=== 3. 锁的等待不占用别的错误的尝试次数 ===")
-# 先锁 3 次（15 秒），再连续 500（本该最多 attempts=5 次）
+print("\n=== 3. 429 立刻报错，不占用尝试次数 ===")
 responses = [(429, LOCK)] * 3 + [(500, "boom")] * 10
 err, calls, waited, reached = run_case(responses, attempts=5)
-check("500 立刻放弃（它不该重试）", err is not None and "500" in str(err), str(err)[:70])
-check("锁的 15 秒照样等满了", waited >= 14, f"等了 {waited} 秒")
-check("总请求数 = 锁 3 次 + 500 一次", calls == 4, f"请求 {calls} 次")
+check("429 立刻放弃（并发锁是人话）", err is not None and "并发锁" in str(err), str(err)[:70])
+check("等了 0 秒", waited == 0, f"等了 {waited} 秒")
+check("总请求数 = 1 次", calls == 1, f"请求 {calls} 次")
 
-print("\n=== 4. 其它 429（不是并发锁）也不该一上来就死 ===")
-# 10 次普通 429（50 秒）之后成功：应该等下来，而不是像以前那样几次就放弃
+print("\n=== 4. 其它 429（不是并发锁）也不等待，立即报错 ===")
 err, calls, waited, reached = run_case([(429, '{"message":"rate limited"}')] * 10 + [("ok",)])
-check("普通 429 也走等待逻辑并最终成功", err is None and reached, str(err))
-check("等待不超过预算", waited <= nai_api._LOCK_WAIT + nai_api._LOCK_STEP, f"等了 {waited} 秒")
+check("普通 429 立即报错、不等待", err is not None and not reached and waited == 0,
+      f"等了 {waited} 秒")
+check("只请求 1 次", calls == 1, f"请求 {calls} 次")
 
 print("\n=== 5. 402 / 401 这些不该等，直接报出来 ===")
 err, calls, waited, reached = run_case([(402, "no anlas")])

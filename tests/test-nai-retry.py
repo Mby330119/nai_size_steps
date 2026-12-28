@@ -11,10 +11,10 @@ SETUP_DIR = PLUGIN_DIR / "tests" / "_tmp"
 SETUP_DIR.mkdir(parents=True, exist_ok=True)
 SETUP_DIR_S = str(SETUP_DIR)
 
-"""验证 nai_api 的连接中断重试与端点切换。
+"""验证 nai_api 的失败策略：网络中断不重试、429 不等待、端点只有一个。
 
-覆盖：中断两次后成功 / 一直中断会重试到上限 / 401 不重试 / 429 照旧重试 /
-主端点连不上自动换备用端点 / 查余额也能换端点。
+覆盖：网络中断直接报错 / 401 不重试 / 429 并发锁立即报错 / 只打主端点 /
+查余额失败不重试，以及错误提示与余额解析。
 """
 import importlib.util
 import io
@@ -73,12 +73,12 @@ def run(script, label):
         return e, len(calls)
 
 
-out, n = run(lambda i: "net" if i <= 2 else "ok", "中断两次后成功")
-check("中断两次后第 3 次成功", isinstance(out, list) and len(out) == 1 and n == 3, f"请求 {n} 次")
+out, n = run(lambda i: "net", "中断")
+check("网络中断不重试，直接报错", isinstance(out, mod.NAIError) and n == 1, f"请求 {n} 次")
 
 out, n = run(lambda i: "net", "一直中断")
 expect = mod._NET_TRIES * len(mod.GENERATE_HOSTS)
-check(f"两个端点都连不上 → 各试 {mod._NET_TRIES} 次（共 {expect} 次）后报错",
+check(f"主端点连不上 → 只试 {mod._NET_TRIES} 次（共 {expect} 次）后报错",
       isinstance(out, mod.NAIError) and n == expect,
       f"请求 {n} 次（{len(mod.GENERATE_HOSTS)} 个端点 × {mod._NET_TRIES} 次）")
 check("最终错误里带可操作提示", "线路抖动" in str(out), str(out)[:60].replace("\n", " "))
@@ -86,7 +86,7 @@ check("最终错误里带可操作提示", "线路抖动" in str(out), str(out)[
 out, n = run(lambda i: "401", "401")
 check("401 不重试（立刻报错，不浪费次数）", isinstance(out, mod.NAIError) and n == 1, f"请求 {n} 次")
 
-# 429 的原有重试不能被破坏
+# 429 并发锁不再重试/等待：请求一次就把人话错误抛出来
 calls = []
 
 
@@ -99,31 +99,32 @@ def fake_429(url, token=None, body=None, proxy=None, timeout=120, method=None, a
 
 mod._http = fake_429
 client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7890")
-pngs = client.generate({"prompt": "x"})
-check("429 并发锁仍然会重试并成功", len(pngs) == 1 and len(calls) == 2, f"请求 {len(calls)} 次")
+try:
+    client.generate({"prompt": "x"})
+    check("429 并发锁应当报错", False)
+except mod.NAIError as e:
+    check("429 并发锁不重试，1 次请求即报错",
+          len(calls) == 1 and "并发锁" in str(e), f"请求 {len(calls)} 次")
 
-# ---- 主端点抖动时：在同一端点上重试（2026-09-23 起不再换备用端点）----
-# 为什么不再换：api.novelai.net 已被官方停用 —— 出图返回 404「deprecation」，
-# V4.5/V5 的模型名返回 400「model must be a valid enum value」。
-# 换过去只会把"代理抖了一下"变成一句看不懂的报错（用户实际踩过）。
+# ---- 主端点抖动时：不重试、不换备用端点 ----
 hosts = []
 
 
 def fake_flaky(url, token=None, body=None, proxy=None, timeout=120, method=None, attachments=None):
     hosts.append(url.split("/ai/")[0])
-    if len(hosts) <= 2:
-        raise mod.NAIError("网络错误: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation "
-                           "of protocol\n—— 经代理的连接被中途断开", status=0)
-    return 200, ZIP_BYTES, "application/zip"
+    raise mod.NAIError("网络错误: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation "
+                       "of protocol\n—— 经代理的连接被中途断开", status=0)
 
 
 mod._http = fake_flaky
 client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7890")
-pngs = client.generate({"prompt": "x"})
-check("主端点抖动两次后在第 3 次成功（同端点重试，不再跳槽）",
-      len(pngs) == 1 and len(hosts) == 3, f"请求 {len(hosts)} 次")
-check("全程只打主端点 image.novelai.net（废弃的备用端点一次都不碰）",
-      set(hosts) == {"https://image.novelai.net"},
+try:
+    client.generate({"prompt": "x"})
+    check("网络抖动应抛出异常", False)
+except mod.NAIError:
+    pass
+check("网络抖动不重试：只打主端点 1 次",
+      len(hosts) == 1 and set(hosts) == {"https://image.novelai.net"},
       "请求过的端点: " + " → ".join(h.replace("https://", "") for h in hosts))
 check("端点列表里已经去掉 api.novelai.net", mod.GENERATE_HOSTS == (mod.IMAGE_HOST,),
       str(mod.GENERATE_HOSTS))
@@ -175,24 +176,22 @@ except mod.NAIError as e:
     check("401 直接报错、不浪费重试次数", len(hosts) == 1 and e.status == 401,
           f"只请求了 {len(hosts)} 次")
 
-# 查余额同样是"同端点重试"，不再换端点
+# 查余额同样不重试
 seen = []
 
 
 def fake_sub(url, token=None, body=None, proxy=None, timeout=120, method=None, attachments=None):
     seen.append(url.split("/user/")[0])
-    if len(seen) <= 2:
-        raise mod.NAIError("网络错误: TLS 握手被重置", status=0)
-    return 200, json.dumps({"tier": 3, "active": True,
-                            "trainingStepsLeft": {"fixedTrainingStepsLeft": -2}}).encode(), "application/json"
+    raise mod.NAIError("网络错误: TLS 握手被重置", status=0)
 
 
 mod._http = fake_sub
 client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7890")
-info = client.subscription()
-check("查余额抖动后也能自己重试成功（同端点），不会误报连不上",
-      info["opus"] is True and len(seen) == 3 and set(seen) == {"https://image.novelai.net"},
-      "请求顺序: " + " → ".join(h.replace("https://", "") for h in seen))
+try:
+    client.subscription()
+    check("查余额抖动应抛出异常", False)
+except mod.NAIError:
+    check("查余额抖动也不重试：只请求 1 次", len(seen) == 1, f"请求了 {len(seen)} 次")
 
 # ---- Anlas 余额解析（真实踩过的坑：只读"本月赠送"那一项，结果面板显示 0）----
 REAL = {   # 2026-09-23 从他账号抓到的真实响应（本月赠送已用完，但还有已购的 1863）
