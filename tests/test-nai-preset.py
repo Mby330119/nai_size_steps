@@ -18,7 +18,7 @@ SETUP_DIR_S = str(SETUP_DIR)
 """
 import sys
 
-NODE_DIR = r"E:\mby33\Documents\ComfyUI\ComfyUI\custom_nodes\nai_size_steps"
+NODE_DIR = PLUGIN_DIR_S
 sys.path.insert(0, NODE_DIR)
 import nai_quick  # noqa: E402
 

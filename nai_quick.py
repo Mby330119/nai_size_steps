@@ -3,7 +3,7 @@
 画布上只有：token / 代理 / 模型 / 正负提示词 / 尺寸 / 步数 / 参考图 / 参考强度 / 种子。
 
 底层不重复实现网络请求——按路径加载并复用同层 ComfyUI-NovelAI-Cloud 的：
-  models_catalog.py  模型表、尺寸表、质量词、UC 预设
+  models_catalog.py  模型表、尺寸表、UC 预设
   nai_api.py         载荷构造 build_payload / 客户端 NovelAIClient（含 429 重试与解包）
   anlas.py           Anlas 消耗预估
 这三个文件只用标准库，可以安全独立加载。
@@ -70,11 +70,13 @@ MODEL_CHOICES = ["V4.5 完整版", "V5 完整版"]
 NO_REFERENCE = "(不使用，随机画)"
 
 # 尺寸拆成两维：档位（下拉）× 方向（前端三个按钮）→ 官方预设分辨率
-TIER_MAP = {"常规图": "常规", "大图": "大图"}
+# 壁纸档只有竖/横（官方不支持方图），选方图时 run() 会退回横图
+TIER_MAP = {"常规图": "常规", "大图": "大图", "壁纸": "壁纸"}
 DIR_MAP = {"竖图": "竖", "横图": "横", "方图": "方"}
 
 # 精确参考（Precise Reference）的参考类型 → 官方 API 的 base_caption 取值
-REF_TYPES = {"角色": "character", "风格": "style", "角色+风格": "character&style"}
+REF_TYPES = {"角色": "character", "风格": "style", "角色+风格": "character&style",
+             "服装": "costume"}
 
 # 分角色提示词（Character Prompts）：V4.5 官方最多 6 个，V5 官方文档写的是 22 个
 CHAR_LIMIT = {"V4.5 完整版": 6, "V5 完整版": 22}
@@ -190,6 +192,12 @@ def _load_reference(name):
     return Image.open(folder_paths.get_annotated_filepath(name)).convert("RGB")
 
 
+def _snap64(v, lo=64, hi=4096):
+    """NAI 要求宽高是 64 的倍数；顺便夹到服务端肯接受的范围里。"""
+    v = int(round(int(v) / 64.0)) * 64
+    return max(lo, min(hi, v))
+
+
 def _closest_preset(width, height, tier):
     """按参考图比例挑最接近的官方尺寸档。
 
@@ -223,20 +231,21 @@ class NAIQuick:
                                         "display_name": "负面提示词",
                                         "tooltip": "负面提示词（可留空）"}),
                 "reference": (_input_images(), {"image_upload": True,
-                                                "display_name": "参考图1",
+                                                "display_name": "参考图1（角色/风格）",
                                                 "tooltip": "上传图 → 精确参考：照着图里的人物/画风重新画一张；"
                                                            "选回第一项 = 不使用。"
-                                                           "精确参考目前只有 V4.5 支持，模型选了 V5 时会自动改用 V4.5"}),
+                                                           "类型由下面的「参考类型」决定（角色 / 风格 / 角色+风格）"}),
                 "size_tier": (list(TIER_MAP.keys()), {"default": "常规图",
                                                       "display_name": "尺寸档位",
-                                                      "tooltip": "常规图最省 Anlas；大图更清晰也更贵"}),
+                                                      "tooltip": "常规图最省 Anlas；大图更清晰也更贵；"
+                                                                 "壁纸 = 1088×1920 / 1920×1088（约 1080p，官方没有方图）"}),
                 "size_direction": (list(DIR_MAP.keys()), {"default": "竖图",
                                                           "display_name": "画面方向",
                                                           "tooltip": "横图/竖图/方图：前端是三个按钮，点一下就能改"}),
                 "token": ("STRING", {"default": "", "multiline": False, "password": True,
                                      "display_name": "NovelAI 令牌（pst- 开头）",
                                      "tooltip": "NovelAI Persistent API Token（pst- 开头）"}),
-                "proxy": ("STRING", {"default": "http://127.0.0.1:7897", "multiline": False,
+                "proxy": ("STRING", {"default": "", "multiline": False,
                                      "display_name": "代理地址",
                                      "tooltip": "HTTP 代理；用系统代理或 TUN 模式可留空"}),
                 "model": (MODEL_CHOICES, {"default": "V4.5 完整版",
@@ -273,10 +282,31 @@ class NAIQuick:
                 # 第二张参考图。同样加在最后（前端按控件顺序还原值，插中间会让老工作流错位）；
                 # 界面上由前端把它摆到参考图1 旁边，两半并成一行。
                 "reference2": (_input_images(), {"image_upload": True,
-                                                 "display_name": "参考图2（可选）",
-                                                 "tooltip": "第二张精确参考图（可不选）。官方规则：多张参考图会"
-                                                            "「混合」生效，不是各自对应一个角色；"
+                                                 "display_name": "参考图2（服装，仅 V5）",
+                                                 "tooltip": "第二张精确参考图 = 服装参考（V5 专属）："
+                                                            "照着这张图里的衣服画，提示词里就不用堆服装 tag 了。"
+                                                            "和参考图1 一起用时：图1 锁人物、图2 锁衣服。"
                                                             "每张额外 +5 Anlas"}),
+                # 自定义尺寸。同样加在最后（老工作流的位置值才不会错位）；
+                # 界面上由前端摆到「尺寸档位」下面，两个数字并排一行。
+                # 0 = 跟随「尺寸档位 × 画面方向」的官方预设。
+                "size_width": ("INT", {"default": 0, "min": 0, "max": 4096, "step": 64,
+                                       "display_name": "自定义宽（0 = 跟随档位）",
+                                       "tooltip": "64 的倍数，填别的会自动吸附；0 = 用档位×方向的预设"}),
+                "size_height": ("INT", {"default": 0, "min": 0, "max": 4096, "step": 64,
+                                        "display_name": "自定义高（0 = 跟随档位）",
+                                        "tooltip": "64 的倍数，填别的会自动吸附；0 = 用档位×方向的预设"}),
+                # 中转站支持。同样加在最末，老工作流不受影响。
+                # 留空 = 官方 NovelAI（token 填 pst-）；填了 = 走中转（token 填 sk-）。
+                "api_base": ("STRING", {"default": "", "multiline": False,
+                                        "display_name": "接口地址",
+                                        "tooltip": "留空走官方 NovelAI；填中转站根地址"
+                                                   "（如 https://你的中转站地址）即可用中转 Key"}),
+                # 用了参考图就把文件名（去扩展名）加到提示词最前面。同样加在最末。
+                "auto_ref_name": ("BOOLEAN", {"default": True,
+                                              "display_name": "参考图名字加到提示词",
+                                              "tooltip": "开了之后，选参考图会自动在提示词最前面加"
+                                                         "「,文件名,」；换图自动换、切回不使用自动删"}),
             }
         }
 
@@ -284,9 +314,10 @@ class NAIQuick:
     RETURN_NAMES = ("图像", "NAI 原始图（带官方元数据）")
     FUNCTION = "run"
     CATEGORY = "NovelAI"
-    DESCRIPTION = ("NovelAI 云端出图（精简版）：档位(常规/大图) × 方向(横/竖/方) 选尺寸，"
+    DESCRIPTION = ("NovelAI 云端出图（精简版）：档位(常规/大图/壁纸) × 方向(横/竖/方) 选尺寸，"
+                   "也能在设置里手填宽高（64 的倍数，自动吸附）；"
                    "参考图用 Precise Reference（精确参考：照人物/画风重新画），"
-                   "精确参考目前只支持 V4.5（选 V5 时会自动改用 V4.5）。"
+                   "V4.5 和 V5 都支持精确参考，选哪个模型就用哪个模型跑。"
                    "「角色提示词」可一行一个角色分开写，还能各自指定位置。"
                    "节点底部实时显示本次预计消耗的 Anlas；"
                    "Opus 订阅 + 尺寸 ≤1024x1024 + 步数 ≤28 时首张免费。")
@@ -311,7 +342,8 @@ class NAIQuick:
 
     def run(self, token, proxy, model, positive, negative, size_tier, size_direction,
             follow_reference, steps, reference, ref_strength, seed, ref_type, ref_fidelity,
-            characters="", reference2=NO_REFERENCE):
+            characters="", reference2=NO_REFERENCE, size_width=0, size_height=0,
+            api_base="", auto_ref_name=True):
         if _LOAD_ERROR:
             raise RuntimeError(
                 f"无法加载官方节点代码，请确认 custom_nodes\\ComfyUI-NovelAI-Cloud 还在：{_LOAD_ERROR}")
@@ -320,29 +352,48 @@ class NAIQuick:
         if not positive.strip():
             raise ValueError("正面提示词是空的")
 
-        # ---- 尺寸：档位 × 方向（勾了"跟随参考图"时，下面会按第一张参考图的比例覆盖）----
+        # ---- 尺寸：自定义优先；没填（0）或正好等于预设就走「档位 × 方向」 ----
+        # 勾了"跟随参考图"时，下面会按第一张参考图的比例覆盖（只覆盖预设那条路）
         tier = TIER_MAP[size_tier]
-        width, height = models_catalog.resolve_size(tier, DIR_MAP[size_direction])
+        预设 = models_catalog.resolve_size(tier, DIR_MAP[size_direction])
+        if not 预设:
+            # 壁纸档官方没有方图 —— 退回横图（壁纸基本是宽屏），并说一句
+            预设 = models_catalog.resolve_size(tier, "横") or models_catalog.resolve_size(tier, "竖")
+            _say(f"[NAI 快捷出图] 「{size_tier}」没有「{size_direction}」，改用 {预设[0]}x{预设[1]}")
+        width, height = 预设
+        填的 = (_snap64(size_width) if int(size_width or 0) > 0 else 0,
+                _snap64(size_height) if int(size_height or 0) > 0 else 0)
+        # 只有"填了、而且和档位预设不一样"才算自定义 —— 等于预设时行为跟以前完全一致
+        自定义 = 填的 != (0, 0) and 填的 != 预设
+        if 自定义:
+            width, height = 填的
+            _say(f"[NAI 快捷出图] 用自定义尺寸 {width}x{height}（档位预设是 {预设[0]}x{预设[1]}）")
 
-        # ---- 参考图：最多两张（两半按钮各一张）；只填一半就用那一张 ----
-        ref_names = [n for n in (reference, reference2) if n and n != NO_REFERENCE]
-        # 同一张图选在两边时只发一次，避免白扣一份 +5
-        deduped = []
-        for n in ref_names:
-            if n not in deduped:
-                deduped.append(n)
-        ref_pils = [_load_reference(n) for n in deduped]
+        # ---- 参考图：最多两张，各自有分工 ----
+        #   图1 → 跟着「参考类型」下拉走（角色 / 风格 / 角色+风格）
+        #   图2 → 固定当服装参考（V5 的 Outfit Reference，API 类型值 costume）
+        # 只填一半就用那一张；两个都填 = 图1 锁人、图2 锁衣服。
         ref_type_api = REF_TYPES.get(ref_type, "character")
+        来源 = [(reference, ref_type_api), (reference2, "costume")]
+        ref_names = [n for n, _t in 来源 if n and n != NO_REFERENCE]
+        # 同一张图选在两边时只发一次，避免白扣一份 +5（类型以先出现的为准）
+        deduped = []
+        类型表 = {}
+        for n, t in 来源:
+            if n and n != NO_REFERENCE and n not in deduped:
+                deduped.append(n)
+                类型表[n] = t
+        ref_pils = [_load_reference(n) for n in deduped]
         refs = [{
             "b64": nai_api.image_to_b64_png(pil),
             "bytes": nai_api.prepare_director_reference(pil),
-            "type": ref_type_api,
+            "type": 类型表[n],
             "strength": float(ref_strength),
             "fidelity": float(ref_fidelity),
-        } for pil in ref_pils]
+        } for n, pil in zip(deduped, ref_pils)]
 
-        # ---- 尺寸：档位 × 方向；有参考图且开启跟随时，按第一张参考图的比例挑 ----
-        if ref_pils and follow_reference:
+        # ---- 有参考图且开启跟随时，按第一张参考图的比例挑（自定义尺寸优先，不被覆盖）----
+        if ref_pils and follow_reference and not 自定义:
             first = ref_pils[0]
             followed = _closest_preset(first.width, first.height, tier)
             if followed != (width, height):
@@ -355,22 +406,25 @@ class NAIQuick:
         model_id = models_catalog.resolve_model_id(model, "")
         family = models_catalog.get_family(model_id)
 
-        # 精确参考目前只有 V4.5 支持：V5 发同样的字段，服务端编码参考图那步会失败
-        # （报 encode-director 连不上，实测 2026-09）。带参考图时自动落到对应的 V4.5。
-        if refs and model_id.startswith("nai-diffusion-5"):
-            fallback = models_catalog.resolve_model_id(
-                "V4.5 策展版" if "curated" in model_id else "V4.5 完整版", "")
-            _say(f"[NAI 快捷出图] 精确参考只支持 V4.5，本次自动改用 {fallback}"
-                  f"（{model_id} 会在服务端报编码参考图失败）")
-            model_id = fallback
-            family = models_catalog.get_family(model_id)
+        # 精确参考的模型支持：2026-11-25 实测 V5 已支持（同样的 director_reference_* 字段
+        # 能正常出图，且官方元数据里完整记录了参考类型/强度/保真度）。
+        # 所以这里不再自动降级 —— 你用哪个模型就跑哪个。
+        # 服装参考（Outfit Reference）官方只支持 V5。
+        # 注意不能用 family 判断 —— models_catalog 里 V4/V4.5/V5 的 family 全是 'v4plus'，
+        # 只有 V3 是 'v3'，拿 family 比等于恒真。直接看模型 id。
+        if refs and any(r["type"] == "costume" for r in refs) \
+                and not model_id.startswith("nai-diffusion-5"):
+            raise RuntimeError(
+                f"服装参考只在 V5 可用（官方限制，当前是 {model}）。"
+                "把「服装」去掉，或者把模型切成「V5 完整版」。")
+        if refs:
+            _say(f"[NAI 快捷出图] 带 {len(refs)} 张精确参考，按所选模型出图：{model_id}")
 
         defaults = models_catalog.get_default_params(model_id)
         cfg_scale = defaults["scale"]
         sampler_api = defaults["sampler"]
 
-        # ---- 提示词：先把快捷词库里的别名展开，再挂官方质量词 ----
-        # （展开放在质量词之前：别名替换掉的是你写的那些段，官方质量词不能被吞掉）
+        # ---- 提示词：只有快捷词库的别名会被展开，其余原样发出 ----
         snippets_items = snippets.load() if snippets else []
         positive_expanded, pos_hits = snippets.expand(positive.strip(), snippets_items)
         negative_expanded, neg_hits = snippets.expand(negative.strip(), snippets_items)
@@ -378,10 +432,7 @@ class NAIQuick:
             _say("[NAI 快捷出图] 别名展开：" + " ／ ".join(
                 [f"正面 {h}" for h in pos_hits] + [f"负面 {h}" for h in neg_hits]))
 
-        prompt = positive_expanded
-        quality_suffix, quality_flag = models_catalog.get_quality_string(model_id, "标准")
-        if quality_suffix:
-            prompt = prompt + quality_suffix
+        prompt = positive_expanded      # 正面提示词原样发出，不追加任何官方质量词
         uc_base = models_catalog.get_uc_string(model_id, "无")
         full_negative = (uc_base + ", " + negative_expanded) if (uc_base and negative_expanded) \
             else (uc_base or negative_expanded)
@@ -391,8 +442,9 @@ class NAIQuick:
         # 精确参考是从图里提取"人物是谁 / 什么画风"再画一张新的 —— 这才是"照着人物画"。
         ref_files = {nai_api.director_ref_field(i): r["bytes"] for i, r in enumerate(refs)} or None
         for i, (name, pil) in enumerate(zip(deduped, ref_pils), 1):
+            什么 = "服装参考" if 类型表[name] == "costume" else ref_type
             _say(f"[NAI 快捷出图] 精确参考 {i}/{len(refs)}：{name} {pil.width}x{pil.height}"
-                  f"（{ref_type}／{ref_type_api}，强度={ref_strength:.2f} 保真度={ref_fidelity:.2f}）")
+                  f"（{什么}／{类型表[name]}，强度={ref_strength:.2f} 保真度={ref_fidelity:.2f}）")
         if len(ref_names) > len(deduped):
             _say("[NAI 快捷出图] 两半选的是同一张图，只按一张发（不重复收参考费）")
 
@@ -444,6 +496,10 @@ class NAIQuick:
             raise ValueError(f"参数过大：单张预估 {est_plain['per_image']} Anlas，"
                              f"超过官方 140 上限，服务器会拒绝出图。请降尺寸或步数。")
 
+        # 发之前把提示词末尾打进日志：出图后能一眼看出到底有没有被加过东西
+        _say(f"[NAI 快捷出图] 正面提示词 {len(prompt)} 字符，末尾：…"
+              + prompt.replace("\n", "\\n")[-70:])
+
         payload = nai_api.build_payload(
             model_id, family,
             prompt=prompt, negative=full_negative,
@@ -451,8 +507,8 @@ class NAIQuick:
             sampler=sampler_api, seed=int(seed), n_samples=1,
             uc_preset_id=models_catalog.UC_ID_V4PLUS.get("无", "none"),
             uc_preset_v3=models_catalog.UC_ID_V3.get("无", 4),
-            quality_preset_id=quality_flag if family != "v3" else "none",
-            quality_toggle=bool(quality_flag),
+            quality_preset_id="none",      # 也不让服务器端注入质量词
+            quality_toggle=False,
             cfg_rescale=0.0, noise_schedule="karras",
             smea=False, smea_dyn=False, variety_plus=False, decrisp=False,
             action="generate",
@@ -464,7 +520,8 @@ class NAIQuick:
         # ---- 要扣费时先查余额，不够就取消（不扣）----
         # 注意：比的是「按你这个档位真正适用的价」。Opus 在 ≤1024x1024、≤28 步时免费，
         # 拿非 Opus 的价去比会把自己拦下来（曾经真的发生过）。
-        client = nai_api.NovelAIClient(token.strip(), proxy.strip() or None)
+        client = nai_api.NovelAIClient(token.strip(), proxy.strip() or None,
+                                       base_url=(api_base or "").strip() or None)
         if est_plain["total"] > 0:
             try:
                 sub = client.subscription()

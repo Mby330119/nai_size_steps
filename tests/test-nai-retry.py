@@ -24,7 +24,7 @@ import zipfile
 
 from PIL import Image
 
-PATH = r"E:\mby33\Documents\ComfyUI\ComfyUI\custom_nodes\ComfyUI-NovelAI-Cloud\nai_api.py"
+PATH = str(CUSTOM_NODES / "ComfyUI-NovelAI-Cloud" / "nai_api.py")
 spec = importlib.util.spec_from_file_location("nai_api_core", PATH)
 mod = importlib.util.module_from_spec(spec)
 sys.modules["nai_api_core"] = mod
@@ -39,7 +39,7 @@ with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
 ZIP_BYTES = buf.getvalue()
 
 NET_ERR = ("网络错误: [WinError 10054] 远程主机强迫关闭了一个现有的连接。"
-           "\n—— 经代理 http://127.0.0.1:7897 的连接被中途断开（代理本身通常是好的，多为线路抖动）")
+           "\n—— 经代理 http://127.0.0.1:7890 的连接被中途断开（代理本身通常是好的，多为线路抖动）")
 
 fails = 0
 
@@ -65,7 +65,7 @@ def run(script, label):
         return 200, ZIP_BYTES, "application/zip"
 
     mod._http = fake_http
-    client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7897")
+    client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7890")
     try:
         out = client.generate({"prompt": "x"})
         return out, len(calls)
@@ -98,7 +98,7 @@ def fake_429(url, token=None, body=None, proxy=None, timeout=120, method=None, a
 
 
 mod._http = fake_429
-client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7897")
+client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7890")
 pngs = client.generate({"prompt": "x"})
 check("429 并发锁仍然会重试并成功", len(pngs) == 1 and len(calls) == 2, f"请求 {len(calls)} 次")
 
@@ -118,7 +118,7 @@ def fake_flaky(url, token=None, body=None, proxy=None, timeout=120, method=None,
 
 
 mod._http = fake_flaky
-client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7897")
+client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7890")
 pngs = client.generate({"prompt": "x"})
 check("主端点抖动两次后在第 3 次成功（同端点重试，不再跳槽）",
       len(pngs) == 1 and len(hosts) == 3, f"请求 {len(hosts)} 次")
@@ -134,7 +134,7 @@ def fake_enum(url, token=None, body=None, proxy=None, timeout=120, method=None, 
 
 
 mod._http = fake_enum
-client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7897")
+client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7890")
 try:
     client.generate({"prompt": "x"})
     check("model enum 报错应抛出异常", False)
@@ -149,7 +149,7 @@ def fake_deprecated(url, token=None, body=None, proxy=None, timeout=120, method=
 
 
 mod._http = fake_deprecated
-client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7897")
+client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7890")
 try:
     client.generate({"prompt": "x"})
     check("废弃端点 404 应抛出异常", False)
@@ -167,7 +167,7 @@ def fake_401(url, token=None, body=None, proxy=None, timeout=120, method=None, a
 
 
 mod._http = fake_401
-client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7897")
+client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7890")
 try:
     client.generate({"prompt": "x"})
     check("401 直接报错", False)
@@ -188,7 +188,7 @@ def fake_sub(url, token=None, body=None, proxy=None, timeout=120, method=None, a
 
 
 mod._http = fake_sub
-client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7897")
+client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7890")
 info = client.subscription()
 check("查余额抖动后也能自己重试成功（同端点），不会误报连不上",
       info["opus"] is True and len(seen) == 3 and set(seen) == {"https://image.novelai.net"},
@@ -234,7 +234,7 @@ def fake_files(url, token=None, body=None, proxy=None, timeout=120, method=None,
 
 
 mod._http = fake_files
-client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7897")
+client = mod.NovelAIClient("pst-test", proxy="http://127.0.0.1:7890")
 client.generate({"prompt": "x"}, attachments={"director_reference_0": b"PNGDATA"})
 check("附件（参考图）原样传到 HTTP 层",
       sent == [{"director_reference_0": b"PNGDATA"}], str(sent))

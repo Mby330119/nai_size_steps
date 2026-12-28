@@ -23,8 +23,8 @@ import importlib.util
 import os
 import sys
 
-COMFY = r"E:\mby33\Documents\ComfyUI\ComfyUI"
-NODE_DIR = os.path.join(COMFY, "custom_nodes", "nai_size_steps")
+COMFY = COMFY_ROOT_S
+NODE_DIR = PLUGIN_DIR_S
 sys.path.insert(0, COMFY)
 
 fails = 0

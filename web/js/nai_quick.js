@@ -32,9 +32,10 @@ const ABOUT_SECTIONS = [
     "人物块与画师块相对固定；换人、换场景时使用下方两个按钮。",
   ]],
   ["换人 · 换场景", [
-    "清人物    清除第一个画师词之前的内容，并在开头保留空行，",
+    "清人物    清除第一个画师词之前的内容（风格块也一起清），",
+    "          并把画师词上下各留两个空行，光标回第一行，",
     "          粘贴新人物名即可。",
-    "清动作    清除画师词之后的场景内容，光标停留在原位置，",
+    "清动作    清除画师词之后的场景内容，画师词上下各留两个空行，",
     "          粘贴新场景即可。",
     "两者均可用 Ctrl+Z 撤回。",
   ]],
@@ -51,14 +52,15 @@ const ABOUT_SECTIONS = [
     "填写 \"别名\"（带引号）时按字面发出。",
   ]],
   ["参考图", [
-    "参考图用于照参考图重新绘制，仅 V4.5 可用。",
-    "图1、图2 可各选一张，只填一张亦可；两张会混合作用。",
+    "左边「角色」：照参考图里的人（和画风）重新画，类型由设置里的「参考类型」决定。",
+    "右边「服装」：照参考图里的衣服画（V5 专属），提示词里就不用堆服装 tag 了。",
+    "两个可各选一张，只填一张亦可；同时填 = 角色锁人、服装锁衣服。",
     "每张按官方规则计费，出图前可在预估中看到。",
   ]],
   ["消耗与余额", [
     "生成前预估 Anlas 消耗；余额不足时取消生成，不扣费。",
     "Opus 订阅在 ≤1024×1024 且 ≤28 步时免费，其余按官方计费。",
-    "底部面板两行：点数 丨 剩余额度百分比，延迟 丨 距下次回升的时间。",
+    "底部面板两行：点数 丨 剩余额度百分比，第二行是这次查询的请求延迟。",
     "悬停该面板可查看接口原始数值。",
   ]],
   ["界面操作", [
@@ -97,8 +99,10 @@ fetch("/nai_quick/loaded", {
 // 字段名 → 中文标签。主来源是 Python 那边的 display_name，
 // 这里只是老前端不认 display_name 时的兜底（两边文本保持一致）。
 const LABELS = {
-  token: "NovelAI 令牌（pst- 开头）",
+  token: "NovelAI 令牌（pst- / 中转 sk- 均可）",
   proxy: "代理地址",
+  api_base: "接口地址（留空=官方 / 填中转站）",
+  auto_ref_name: "参考图名字加到提示词",
   model: "模型",
   positive: "正面提示词",
   negative: "负面提示词",
@@ -106,8 +110,8 @@ const LABELS = {
   size_direction: "画面方向",
   follow_reference: "尺寸跟随参考图比例",
   steps: "步数",
-  reference: "参考图（上传=精确参考）",
-  reference2: "参考图2（可选）",
+  reference: "参考图1（角色/风格）",
+  reference2: "参考图2（服装，仅 V5）",
   ref_strength: "参考强度（1 = 满）",
   seed: "种子（0 = 每次随机）",
   ref_type: "参考类型（角色/风格）",
@@ -119,11 +123,14 @@ const LABELS = {
 const SIZE_PRESETS = {
   "常规图": { "竖图": [832, 1216], "横图": [1216, 832], "方图": [1024, 1024] },
   "大图": { "竖图": [1024, 1536], "横图": [1536, 1024], "方图": [1472, 1472] },
+  // 壁纸档：官方只有竖/横（没有方图），是 1080p 最接近的 64 倍数取值
+  "壁纸": { "竖图": [1088, 1920], "横图": [1920, 1088] },
 };
 const DIRECTIONS = ["横图", "竖图", "方图"];
 const NO_REFERENCE = "(不使用，随机画)";
 const REF_NONE = NO_REFERENCE;          // 参考图下拉里的"不使用"那一项
 const REF_ROW_H = 24;                   // 「参考图1 | 参考图2」那一行的可见高度
+const SIZE_ROW_H = 24;                  // 「宽 * 高」那一行的可见高度
 
 const wv = (node, name) => node.widgets?.find((w) => w.name === name);
 const num = (node, name, dft) => {
@@ -524,13 +531,14 @@ const GROUP_DEFS = [
   // 常驻不折叠的只有四样：正面提示词、横竖方按钮、参考图那一行、底部点数面板。
   // 其余（含尺寸/负面词/参考类型等）全部收进「设置」这唯一一个文件夹。
   { key: "setup", title: "设置（尺寸 / 负面词 / 模型 / 令牌 / 步数 / 种子）", open: false,
-    names: ["size_tier", "negative", "size_direction", "token", "proxy", "model",
+    names: ["size_tier", "nai_size_custom", "negative", "size_direction", "token", "proxy",
+            "api_base", "auto_ref_name", "model",
             "follow_reference", "steps", "seed", "ref_type", "ref_strength", "ref_fidelity",
-            "characters", "upload"] },
+            "characters", "upload", "size_width", "size_height"] },
 ];
 
 // 这些控件永远不显示（被别的东西接管，或还没做好），展开分组时也不能把它们放出来
-const ALWAYS_HIDDEN = ["size_direction", "characters"];
+const ALWAYS_HIDDEN = ["size_direction", "characters", "size_width", "size_height"];
 
 function groupOpen(node, def) {
   const saved = node.properties?.[`nai_fold_${def.key}`];
@@ -608,8 +616,8 @@ function setupReferenceRow(node) {
     return { box, sel, fill };
   };
 
-  const left = mkHalf("图1", w1);
-  const right = mkHalf("图2", w2);
+  const left = mkHalf("角色", w1);
+  const right = mkHalf("服装", w2);
   row.append(left.box, right.box);
 
   const panel = node.addDOMWidget("nai_reference", "nai_reference", row, {
@@ -638,6 +646,94 @@ function setRef(node, w, value) {
   w.value = value;
   try { w.callback?.(value); } catch (e) { /* 忽略 */ }
   node.onWidgetChanged?.(w.name, value, old, w);
+}
+
+// ---- 自定义尺寸那一行：宽 × 高，并排填 ----
+// 真正的值还是存在 size_width / size_height 两个控件里（后端要读），那两个控件本身隐藏。
+// 点「尺寸档位」或「画面方向」时用官方预设覆盖这两个框（用户要求的行为），见 applyPresetSize。
+function setupSizeRow(node) {
+  const wW = wv(node, "size_width");
+  const wH = wv(node, "size_height");
+  if (!wW || !wH) return null;
+
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;gap:6px;align-items:center;min-width:240px";
+
+  const box = document.createElement("div");
+  box.style.cssText =
+    "flex:1;display:flex;align-items:center;gap:4px;min-width:0;padding:1px 4px;" +
+    "border:1px solid rgba(255,255,255,.18);border-radius:5px;background:rgba(0,0,0,.18)";
+  const tag = document.createElement("span");
+  tag.textContent = "尺寸";
+  tag.style.cssText = "font:11px sans-serif;opacity:.55;flex-shrink:0";
+
+  // 只收 64 的倍数：NAI 那边宽高必须是 64 的倍数，填别的当场吸附（填 1000 → 1024）
+  const mkNum = (w) => {
+    const inp = document.createElement("input");
+    inp.type = "number";
+    inp.min = "0";
+    inp.max = "4096";
+    inp.step = "64";
+    inp.style.cssText =
+      "flex:1;min-width:0;font:11px sans-serif;text-align:center;padding:1px 2px;border:none;" +
+      "outline:none;background:transparent;color:var(--input-text,#ddd)";
+    inp.value = String(num(node, w.name, 0));
+    inp.addEventListener("change", () => {
+      const v = Math.max(0, Math.round((parseInt(inp.value, 10) || 0) / 64) * 64);
+      inp.value = String(v);
+      if (v !== num(node, w.name, 0)) setRef(node, w, v);
+    });
+    return inp;
+  };
+
+  const star = document.createElement("span");
+  star.textContent = "*";
+  star.style.cssText = "font:11px sans-serif;opacity:.45;flex-shrink:0";
+
+  const left = mkNum(wW);
+  const right = mkNum(wH);
+  box.append(tag, left, star, right);
+  row.append(box);
+
+  const panel = node.addDOMWidget("nai_size_custom", "nai_size_custom", row, {
+    getValue: () => "", setValue: () => {},
+  });
+  if (!panel) return null;
+  panel.serialize = false;
+  panel.options = panel.options || {};
+  panel.options.getMinHeight = () => slotOf(SIZE_ROW_H);
+  panel.options.getMaxHeight = () => slotOf(SIZE_ROW_H);
+
+  const 刷新 = () => {
+    const tier = sv(node, "size_tier", "常规图");
+    const dir = sv(node, "size_direction", "竖图");
+    const table = SIZE_PRESETS[tier] || SIZE_PRESETS["常规图"];
+    const [pw, ph] = table[dir] || table["横图"] || table["竖图"];   // 壁纸没方图 → 按横图
+    const cw = num(node, "size_width", 0);
+    const ch = num(node, "size_height", 0);
+    // 值是 0 = 跟随档位 → 框里只显示对应的预设数字（不改真值，跟随参考图之类的行为不受影响）
+    left.value = String(cw > 0 ? cw : pw);
+    right.value = String(ch > 0 ? ch : ph);
+  };
+  node.nai_size_row = { left, right, panel, 刷新 };
+  // 两个真控件只当数据用，界面上由上面这一行接管 —— 不藏的话会漏在设置外面变成两行
+  wW.hidden = true;
+  wH.hidden = true;
+  刷新();
+  return node.nai_size_row;
+}
+
+// 用「尺寸档位 × 画面方向」的官方预设覆盖自定义框
+function applyPresetSize(node) {
+  const tier = sv(node, "size_tier", "常规图");
+  const dir = sv(node, "size_direction", "竖图");
+  const table = SIZE_PRESETS[tier] || SIZE_PRESETS["常规图"];
+  const [w, h] = table[dir] || table["横图"] || table["竖图"];   // 壁纸没方图 → 按横图
+  const wW = wv(node, "size_width");
+  const wH = wv(node, "size_height");
+  if (wW && num(node, "size_width", 0) !== w) setRef(node, wW, w);
+  if (wH && num(node, "size_height", 0) !== h) setRef(node, wH, h);
+  node.nai_size_row?.刷新?.();
 }
 
 // 上传：走 ComfyUI 自己的上传接口，传完把它加进下拉并选中
@@ -669,6 +765,43 @@ async function pickAndUpload(node, w, sel, refill) {
   inp.click();
 }
 
+// 用了参考图就把文件名（去扩展名）加到提示词最前面：,DS,VOL,
+// 记账存在 properties 里，换图先删旧的再加新的，切回「不使用」就删干净。
+function setupAutoRefName(node) {
+  const 名字们 = () => [wv(node, "reference"), wv(node, "reference2")]
+    .map((w) => String(w?.value ?? "").trim())
+    .filter((v) => v && v !== NO_REFERENCE)
+    .map((v) => v.replace(/\.[^.]+$/, "").trim())
+    .filter(Boolean);
+
+  function 同步() {
+    const w = wv(node, "positive");
+    if (!w) return;
+    node.properties = node.properties || {};
+    const 旧 = String(node.properties.nai_auto_names || "");
+    let 词 = String(w.value ?? "");
+    if (旧 && 词.includes(旧)) 词 = 词.replace(旧, "");
+    const 名 = bv(node, "auto_ref_name", true) ? 名字们() : [];
+    const 新 = 名.length ? "," + 名.join(",") + "," : "";
+    if (新) 词 = 新 + 词;
+    if (词 !== w.value) w.value = 词;
+    node.properties.nai_auto_names = 新;
+    node.nai_auto_ref_label = 名.length ? `已自动加 ${名.join(" + ")}` : "";
+  }
+
+  for (const n of ["reference", "reference2", "auto_ref_name"]) {
+    const w = wv(node, n);
+    if (!w) continue;
+    const 原 = w.callback;
+    w.callback = function (...a) {
+      const r = 原 ? 原.apply(this, a) : undefined;
+      同步();
+      return r;
+    };
+  }
+  node.nai_auto_ref_sync = 同步;
+}
+
 function setupFoldGroups(node) {
   // 界面重排（后端 INPUT_TYPES 顺序不动，只是摆位置）：
   //   1) 横竖方按钮挪到正面提示词下面（原来负面词的位置）
@@ -690,9 +823,11 @@ function setupFoldGroups(node) {
   moveTo("nai_direction", "positive");       // 横竖方按钮挪到正面词下面
   moveTo("reference2", "reference");         // 参考图2 紧跟在参考图1 后面（界面上会被合成一行两半）
   moveTo("reference", "nai_direction");      // 参考图这一行单独跟在按钮下面
-  moveTo("size_tier", "reference2");         // 设置组里：先尺寸，再负面词
-  moveTo("size_direction", "size_tier");
+  moveTo("size_tier", "reference2");         // 设置组里：先档位，再自定义尺寸，再负面词
+  moveTo("nai_size_custom", "size_tier");
+  moveTo("size_direction", "nai_size_custom");
   moveTo("negative", "size_direction");
+  moveTo("api_base", "proxy");               // 接口地址紧跟代理地址（中转站用）
   moveTo("ref_type", "seed");                // 参考类型/强度/保真度排在种子后面
   moveTo("ref_strength", "ref_type");
   moveTo("ref_fidelity", "ref_strength");
@@ -767,6 +902,27 @@ function estimate(width, height, steps, n, strength, opus) {
   return { total: per * bill, per, free, over };
 }
 
+// ---- 中转站报价（按像素面积分档；2026-12-02 站点价目表 + 本机实测校验）----
+const 中转档位 = [
+  [1048576, "1MP"], [1572864, "1.5MP"], [2097152, "2MP"],
+  [2621440, "2.5MP"], [Infinity, "3MP+"],
+];
+const 中转单价 = {
+  V5: [0.05, 0.50, 0.65, 0.80, 0.95],
+  V45: [0.001, 0.30, 0.40, 0.50, 0.60],
+};
+const 中转参考价 = { V5: 0.075, V45: 0.05 };
+
+function 中转报价(node, width, height, refCount) {
+  const area = Math.max(1, width | 0) * Math.max(1, height | 0);
+  const 是V5 = String(sv(node, "model", "")).startsWith("V5");
+  const 档 = Math.max(0, 中转档位.findIndex(([上限]) => area <= 上限));
+  const 单价 = (是V5 ? 中转单价.V5 : 中转单价.V45)[档];
+  const 参考费 = refCount * (是V5 ? 中转参考价.V5 : 中转参考价.V45);
+  const 合计 = Math.round((单价 + 参考费) * 1000) / 1000;
+  return { area, 是V5, 档, 档名: 中转档位[档][1], 单价, 参考费, 合计 };
+}
+
 function closestPreset(w, h, tier) {
   const target = w / Math.max(1, h);
   const table = SIZE_PRESETS[tier] || SIZE_PRESETS["常规图"];
@@ -788,18 +944,24 @@ function refValues(node) {
 // 「尺寸跟随参考图」按第一张非空的参考图算（只填图2 时就用图2）
 const firstRefValue = (node) => refValues(node)[0] || NO_REFERENCE;
 
-// 目标尺寸：有参考图且开启跟随时按参考图比例挑（只在所选档位里挑），否则用档位+方向算
+// 目标尺寸：填了自定义且和预设不同就用它；否则照旧按档位+方向算（可跟随参考图比例）
 function resolveSize(node) {
   const tier = sv(node, "size_tier", "常规图");
   const dir = sv(node, "size_direction", "竖图");
   const table = SIZE_PRESETS[tier] || SIZE_PRESETS["常规图"];
-  const picked = table[dir] || table["竖图"];
+  // 壁纸档没有方图 → 退回横图（壁纸基本是宽屏）
+  const 缺方向 = !table[dir];
+  const picked = table[dir] || table["横图"] || table["竖图"];
+  const cw = num(node, "size_width", 0);
+  const ch = num(node, "size_height", 0);
+  // 只有"填了、而且和预设不一样"才算自定义 —— 等于预设时行为跟以前完全一致（跟随参考图照常生效）
+  if (cw > 0 && ch > 0 && (cw !== picked[0] || ch !== picked[1])) return [[cw, ch], " · 自定义"];
   const ref = firstRefValue(node);
   const follow = bv(node, "follow_reference", true);
   if (ref && ref !== NO_REFERENCE && follow && node.nai_ref_size) {
     return [closestPreset(node.nai_ref_size[0], node.nai_ref_size[1], tier), `${tier}·跟随参考图`];
   }
-  return [picked, `${tier} · ${dir}`];
+  return [picked, `${tier} · ${dir}${缺方向 ? "（无方图，按横图）" : ""}`];
 }
 
 // 角色提示词的行数（一行一个角色，空行和 # 注释不算）
@@ -832,6 +994,22 @@ function refreshEstimate(node, panel) {
   let text = `${width}×${height}${shortHow}｜ ${mode}`
     + (charCount ? ` ｜ 角色×${charCount}` : "")
     + (refSurcharge ? ` ｜ 参考费 +${refSurcharge}` : "");
+  if ((wv(node, "api_base")?.value || "").trim()) {
+    // 中转站：不用 Anlas 估，按站点价目表算钱
+    const q = 中转报价(node, width, height, refCount);
+    text += `\n预计费用：¥${q.合计}` + (q.参考费 ? `（含参考图 ¥${q.参考费}）` : "");
+    if (q.档 > 0) {
+      text += `\n⚠ ${q.档名}档单价 ¥${q.单价}，是 1MP 档的 ${Math.round(q.单价 / 0.05)} 倍`;
+    }
+    text += `\n步数 ${steps}`;
+    text += `\n中转模式 · 按站点价目表，实际以账单为准`;
+    panel.est.textContent = text;
+    panel.est.style.background = q.档 > 0 ? "rgba(255,180,60,.15)" : "rgba(80,160,255,.12)";
+    panel.est.title = `中转站报价（${q.是V5 ? "V5" : "V4.5"} / ${q.档名}）\n`
+      + `面积 ${q.area} 像素\n基础 ¥${q.单价}` + (q.参考费 ? ` + 参考图 ¥${q.参考费}` : "");
+    if (panel.fallback) panel.fallback.value = text;
+    return;
+  }
   if (ePlain.over) {
     text += `\n⚠ 参数过大：单张预估超过官方 140 Anlas 上限，服务器会拒绝出图`;
   } else if (node.nai_opus === true) {
@@ -851,6 +1029,7 @@ function refreshEstimate(node, panel) {
         + "点一下「测试连接」就知道自己是哪种";
   }
   text += `\n步数 ${steps}`;
+  if (node.nai_auto_ref_label) text += `\n${node.nai_auto_ref_label}`;
   panel.est.textContent = text;
   panel.est.style.background = ePlain.over ? "rgba(255,80,80,.15)" : "rgba(80,160,255,.12)";
   // 前端不支持 DOM 控件时的兜底：把同一段文字塞进普通文本框
@@ -939,13 +1118,8 @@ function makePanel() {
   const status = document.createElement("div");
   status.style.cssText = "font:11px sans-serif;color:#9a9a9a;white-space:pre-line;min-height:14px";
 
-  // 出图后显示这次的真实种子（种子框写 0 时，真实值是后端随机出来再回传的）
-  const seedLine = document.createElement("div");
-  seedLine.style.cssText =
-    "font:12px monospace;color:#8fc2ff;white-space:pre-line;min-height:0;user-select:text";
-
-  wrap.append(est, seedLine, btnRow, status);
-  return { wrap, est, btn, btnRow, about, status, seedLine, aboutPanel: null, fallback: null };
+  wrap.append(est, btnRow, status);
+  return { wrap, est, btn, btnRow, about, status, aboutPanel: null, fallback: null };
 }
 
 // 「关于」页：屏幕居中的对话框（不是跟着按钮走的那种小浮层）。
@@ -1042,29 +1216,19 @@ function setupAbout(panel) {
 // 以前把它当"截止时间"，而且**每 5 分钟重查一次就把倒计时重置一遍** ——
 // 周期 2 小时 11 分、重查 5 分钟一次，倒计时永远走不到 0，百分比永远不涨。
 // 用户一句反问戳破了：「8:00 查是 59:00，8:30 刷新再查还是 59:00，这合理吗？」
-// 现在：倒计时从"上一次百分比变化"的那一刻起算，**刷新到同一个百分比不重置**；
+// 现在：周期起点从"上一次百分比变化"的那一刻起算，**刷新到同一个百分比不重置**；
 // 只有服务器给的百分比真的变了，才按新周期重新开始。
+// 剩余百分比就靠这个周期自己往上走，纯本地算，跟联网查询成不成功毫无关系。
 //
 // 显示两行：
 //     0   丨15%
-//     451ms 丨 1:23:33  (每 2:11:28 回升 1%)
-// 第 1 行 = Anlas 点数 丨 剩余百分比；第 2 行 = 延迟 丨 距下次回升的倒计时 + 周期长度。
-//
-// 倒计时**完全本地算**，所以每 1 秒重画一次、看着就是秒动的，跟联网查询成不成功毫无关系。
+//     451ms
+// 第 1 行 = Anlas 点数 丨 剩余百分比；第 2 行 = 这次查询的请求延迟。
 const USAGE_REFRESH_MS = 5 * 60 * 1000;    // 每 5 分钟重新问一次（平时靠本地推算，不打扰服务器）
 const USAGE_TICK_MS = 1000;                // 每秒重画（纯文本，不发请求）
 
-function fmtDur(sec) {
-  sec = Math.max(0, Math.floor(sec));
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  const mm = String(m).padStart(2, "0");
-  return h ? `${h}:${mm}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
-}
-
 // 把刚查到的一笔额度并进推算状态：
-//   百分比没变 → **保留原来的周期起点**（否则每 5 分钟重查一次就把倒计时清零，永远走不到 +1%）
+//   百分比没变 → **保留原来的周期起点**（否则每 5 分钟重查一次就把周期清零，永远走不到 +1%）
 //   百分比变了 → 说明刚好跨过一个回升点（或你画了几张），从这一刻起算新周期
 function mergeUsage(prev, now, points, latency) {
   const same = prev && prev.pct === now.pct && prev.cycleFrom;
@@ -1078,34 +1242,26 @@ function mergeUsage(prev, now, points, latency) {
   };
 }
 
-// 由推算状态算出"此刻"的百分比和倒计时（纯本地，不发请求）
+// 由推算状态算出"此刻"的剩余百分比（纯本地，不发请求）
 function usageNow(u, t = Date.now()) {
   const nextIn = u?.nextIn > 0 ? u.nextIn : 0;
-  if (!nextIn) return { pct: u?.pct ?? null, left: 0, cycles: 0 };
+  if (!nextIn) return { pct: u?.pct ?? null, cycles: 0 };
   const elapsed = (t - (u.cycleFrom ?? u.at)) / 1000;
   const cycles = Math.floor(elapsed / nextIn);          // 这段时间跨过了几个回升点
-  const left = nextIn - (elapsed % nextIn);             // 距下一个回升点还有多少秒
-  return { pct: (u.pct ?? 0) + cycles, left, cycles };
+  return { pct: (u.pct ?? 0) + cycles, cycles };
 }
 
-// 按"周期起点 + 周期长度"算出此刻的剩余百分比和倒计时，并画出两行字。纯本地计算，不发请求。
+// 按"周期起点 + 周期长度"算出此刻的剩余百分比，并画出两行字。纯本地计算，不发请求。
 function paintUsage(node, panel) {
   const u = node.nai_usage;
   if (!u || u.pct === null) return false;
   const now = usageNow(u);
   const pct = Math.min(100, Math.max(0, now.pct));
-  const nextIn = u.nextIn > 0 ? u.nextIn : 0;
-  panel.status.textContent = `${u.points}  丨${pct}%\n`
-    + `${u.latency}ms`
-    + (nextIn ? ` 丨 ${fmtDur(now.left)}  (每 ${fmtDur(nextIn)} 回升 1%)` : "");
+  panel.status.textContent = `${u.points}  丨${pct}%\n${u.latency}ms`;
   panel.status.style.color = "#7fd18a";
   panel.status.style.whiteSpace = "pre-line";
   panel.status.title =
     `接口原文：usage.percent = ${u.pct}（这个数就是"剩余"）\n`
-    + (nextIn
-      ? `回升周期：${Math.round(nextIn)} 秒 = ${fmtDur(nextIn)} 回升 1%\n`
-        + `本周期从：${new Date(u.cycleFrom ?? u.at).toLocaleTimeString()} 开始（这段时间里已跨过 ${now.cycles} 个回升点）\n`
-      : "")
     + `上次查询：${new Date(u.at).toLocaleTimeString()}`;
   return true;
 }
@@ -1169,11 +1325,34 @@ async function fetchAccount(node, panel, silent) {
   }
   try {
     // 复用官方节点注册的后端路由（只读，不消耗积分）
+    const apiBase = (wv(node, "api_base")?.value || "").trim();
+    const 是中转 = !!apiBase;
     const r = await postJSON("/nai_cloud/check", {
       token,
       proxy: wv(node, "proxy")?.value || "",
+      api_base: apiBase,
     });
+    if (r.ok && 是中转) {
+      // 中转站：/user/subscription 返回的是固定假值（Opus / 10000），
+      // 真实余额只有站点面板里有，这里只给个可点的入口。
+      node.nai_opus = false;
+      node.nai_balance = Infinity;
+      node.nai_usage = null;
+      panel.status.textContent = "中转模式 · 点击查看";
+      panel.status.style.color = "#7fb8ff";
+      panel.status.style.whiteSpace = "pre-line";
+      panel.status.style.cursor = "pointer";
+      panel.status.style.textDecoration = "underline dotted";
+      panel.status.title = apiBase + "\n真实余额在这个站点里，插件查不到（sk- Key 只能调绘图接口）";
+      panel.status.onclick = (e) => {
+        e.stopPropagation();
+        window.open(apiBase, "_blank");
+      };
+      refreshEstimate(node, panel);
+      return true;
+    }
     if (r.ok) {
+      clearRelayLink(panel);
       node.nai_opus = !!r.opus;
       node.nai_balance = typeof r.anlas === "number" ? r.anlas : Infinity;
       // 只显示两行（多的都不要）：
@@ -1204,6 +1383,7 @@ async function fetchAccount(node, panel, silent) {
       return true;
     }
     node.nai_opus = undefined;
+    clearRelayLink(panel);
     // 静默的定期查询失败（网络抖动、代理抖）不该把倒计时清掉：
     // 上次拿到的数据还能继续本地推算，下一拍再查就行。手动查（silent=false）才清并报错。
     if (!silent) {
@@ -1214,6 +1394,7 @@ async function fetchAccount(node, panel, silent) {
     }
   } catch (e) {
     node.nai_opus = undefined;
+    clearRelayLink(panel);
     if (!silent) {
       node.nai_usage = null;
       // 进 catch 的就是连不上/超时这类网络问题 —— 只说一句短的，别把一长串异常糊上去
@@ -1223,6 +1404,15 @@ async function fetchAccount(node, panel, silent) {
   }
   refreshEstimate(node, panel);
   return false;
+}
+
+// 中转模式给状态栏挂过点击跳转，切回官方时必须清掉，否则点一下还会开中转站
+function clearRelayLink(panel) {
+  if (!panel?.status) return;
+  panel.status.onclick = null;
+  panel.status.style.cursor = "";
+  panel.status.style.textDecoration = "";
+  panel.status.title = "";
 }
 
 // 「测试连接」按钮走这条（silent=false 才会显示"正在测试连接…"）
@@ -1346,35 +1536,30 @@ function insertSnippet(node, text) {
      画师串
      （空行）
      动作场景（1girl / 1boy 这些人数标签也在这块里）
-   所以两个按钮都按**块**来清，不去动块里面任何一个字：
+   两个按钮都按**块**来认画师串，块里面一个字都不动：
 
-     清人物 = 清掉「第一个画师词所在块」之前的所有内容（画师那块的原样保留），
-              清完在开头补两个空行、光标停在第一行，粘上人物名结构就正好了。
-     清动作 = 清掉「最后一个画师词所在块」之后的所有内容，
-              保留「人物块 + 空行 + 画师块 + 空行」，光标停在动作场景原来的位置。
+     清人物 = 清掉第一个画师块之前的全部内容（风格块也在里面，用户要一起清）
+     清动作 = 清掉最后一个画师块之后的全部内容
 
-   「画师词」按顺序认（命中就停）：
-     ① NAI 写法 `::artist:名字::`（前面的权重 `0.75::` 也算这一段，见下）
-     ② `artist:名字`
-     ③ Anima 写法 `@名字`
-   权重前缀很重要：`0.75::artist:x::` 里的 `0.75::` 在 `artist:` 前面，
-   只按 `artist:` 切会留下一个没头没尾的 `0.75::`，提示词直接坏掉。
-   所以起点取"往前最近的一个分隔符（逗号/换行/开头）或权重开头"。
+   清完不是"只切一刀"，而是**重排成标准三块**：块与块之间恒为两个空行。
+   为什么必须重排（2026-09-27 实测复现）：空行一旦被吃光，整段会并成一块，
+   于是"画师块是不是第一块"这类判断全部失效，补空行那一步被跳过、
+   清动作也找不到"下一块"而彻底失效 —— 间距只会单向缩小，不可恢复。
+   每次都重排，就没有这种退化。
+
+   「画师词」认三种写法：`::artist:名字::`（含 `0.75::` 权重前缀，整块保留）、
+   `artist::名字`、Anima 的 `@名字`。
 
    数据依据（2026-09-27，用户自己的 546 条真实提示词）：
      · 546/546 含 `artist:`，能定位到画师词
      · 546/546 第一个画师词之前**没有** `1girl`/`2boy` 这类人数标签 → 清人物不会误删人数标签
      · 546/546 都用空行分块
-   单块结构（人物和场景挤在同一块，没有空行）退回"按递增法切"，见 splitFallback。 */
+   没有画师词时退回"按递增法切"（人物块 → 画师块 → 动作块 顺序固定）。 */
 
 // 画师词：NAI 的 `::artist:名字::`（前面可能带权重 `0.75::`）/ `artist::名字`，Anima 的 `@名字`。
-// 分开两步找，比一条大正则可靠：先只找"词本身"，`@名字` 那种把前面的分隔符也吃进来的情况
-// 再单独把起点收回词首（一条正则里同时兼顾两种写法，会让匹配从 `::` 的第二个冒号开始，
-// 起点就偏进 `::artist:` 里面了 —— 这个坑踩过一次）。
+// 只用来**认**画师词（计数、判断某块是不是画师块）；切点靠整块偏移算，不再从词本身反推，
+// 所以不需要"把 `0.75::` 权重前缀也认进起点"那套两步匹配了。
 const ARTIST_TAG_RE = /::\s*artist\s*:[^:]*::|(?:[^\w]|^)artist\s*::\s*[^,\n]+|(?:^|[\s,:])@[A-Za-z0-9_][A-Za-z0-9_\- ]*/i;
-// 权重前缀写在"匹配前面那一段"的结尾：`0.75::artist:x::` 里 `artist` 前面的匹配是从
-// `::` 开始的，所以这里只要认出结尾的 `0.75` 就行（冒号已经被 `::` 那条匹配吃掉了）
-const ARTIST_WEIGHT_RE = /(?:^|[\s,])([-\d.]+)$/;
 
 // 按空行切块；每块带上行首偏移（缩进也算进块里，方便还原原文）
 function splitPromptBlocks(text) {
@@ -1390,22 +1575,6 @@ function splitPromptBlocks(text) {
   return blocks;
 }
 
-// 找一块里第一个画师词的起点（整段文字里的偏移），权重前缀也算进去
-function artistStartIn(block, base) {
-  const body = String(block?.body ?? "");
-  const m = ARTIST_TAG_RE.exec(body);
-  if (!m) return null;
-  let at = m.index;
-  if (!/artist/i.test(body.slice(at, at + 14))) {
-    // `@名字`：正则把前面的分隔符一起吃了，起点收回词首
-    while (at < m.index + m[0].length && /[\s,:]/.test(body[at])) at++;
-  }
-  const w = ARTIST_WEIGHT_RE.exec(body.slice(0, at));     // `0.75::artist:x::` 里的 `0.75::`
-  if (w) at -= w[1].length;
-  while (at > 0 && /[\s,]/.test(body[at - 1])) at--;      // 分隔符（逗号/空格）不算内容
-  return base + at;
-}
-
 // 这块里有几个画师词
 function countArtists(body) {
   const re = new RegExp(ARTIST_TAG_RE.source, "gi");
@@ -1414,37 +1583,81 @@ function countArtists(body) {
   return n;
 }
 
-// cut = 从哪个偏移开始清；insert = 清完之后补什么（清人物要补两个空行）
-// how = 按哪条规则认出来的；artists = 认到几个画师词
+// 一块里第一个画师词的位置（`0.75::` 权重前缀一起算进去）。
+// 只在"清人物"时用一次：整段退化成一整块时，旧人物名会粘在画师词前面，得把它切掉。
+function 画师词在块内的位置(body) {
+  const s = String(body ?? "");
+  const m = ARTIST_TAG_RE.exec(s);
+  if (!m) return 0;
+  let at = m.index;
+  if (!/artist/i.test(s.slice(at, at + 14))) {
+    // `@名字`：正则把前面的分隔符一起吃了，起点收回词首
+    while (at < m.index + m[0].length && /[\s,:]/.test(s[at])) at++;
+  }
+  const w = /(?:^|[\s,])([-\d.]+)$/.exec(s.slice(0, at));      // `0.75::artist:x::` 里的 `0.75`
+  if (w) at -= w[1].length;
+  while (at > 0 && /[ \t,]/.test(s[at - 1])) at--;             // 同行内的逗号/空格不算内容（不跨行，否则会吃掉上一行的逗号）
+  return at;
+}
+
+// 清完之后的标准样子：人物块 ⏎⏎⏎ 画师块 ⏎⏎⏎ 场景块
+// 两个按钮都按这套重排，所以画师词上下的空行**每次都被重置成两个**，不会越用越窄。
+// 清掉的那一格留成空槽（开头/结尾补三个换行），粘贴才会落进那一格、而不是贴着画师词。
+//
+// 为什么必须"重排"而不是"切一刀"（2026-09-27 实测复现）：
+//   空行一旦被吃光，整段会并成一块，那时 `blocks[first].start > 0` 这个守卫不成立，
+//   补空行那一步被跳过（insert 变成空字符串），于是间距只会单向缩小、再也回不来；
+//   同时清动作也会因为找不到"下一个块"而彻底失效。
+//   每次都重排成标准形状，就没有这种不可逆的退化。
+//
+// cut/insert 协议改成：全文重排（cut = 全文长度、insert = 新文本、caret = 光标位置）。
+// 这样两个按钮的写法完全一致，也省掉"切点算错"这类隐患。
 function planClear(text, which) {
   const src = String(text ?? "");
   const blocks = splitPromptBlocks(src);
-  const artistAt = blocks.map((b) => artistStartIn(b, b.start));
   const artists = blocks.reduce((n, b) => n + countArtists(b.body), 0);
+  const 画师块 = blocks.filter((b) => countArtists(b.body) > 0);
 
-  if (artistAt.some((v) => v !== null)) {
-    if (which === "person") {
-      const first = artistAt.findIndex((v) => v !== null);
-      const at = artistAt[first];
-      // 画师串前面通常留一个逗号/空行当分隔（那是分隔符，不算内容）。
-      // 清完之后开头补三个换行 = 粘上人物名后，人物名下面空两行再是画师串。
-      if (at <= 0) return { cut: at, insert: "", how: "artist-first", artists };
-      return { cut: at, insert: blocks[first].start > 0 ? "\n\n\n" : "", how: "artist", artists, artistAt: at };
+  if (画师块.length) {
+    const 首 = blocks.indexOf(画师块[0]);
+    const 尾 = blocks.indexOf(画师块[画师块.length - 1]);
+    // 保留哪些块：清人物留"第一个画师块及其后"，清动作留"最后一个画师块及其前"
+    let 留 = which === "person" ? blocks.slice(首) : blocks.slice(0, 尾 + 1);
+    let 删掉 = (which === "person" ? blocks.slice(0, 首) : blocks.slice(尾 + 1))
+      .map((b) => b.body.trim()).filter((s) => s).join("\n\n").length;
+    if (which === "person" && 留.length) {
+      // 第一块里、画师词之前可能还粘着旧人物名（整段退化成一整块时就是这样）。
+      // 那一小段也切掉，否则旧人物名会留在画师词前面，出图时带上旧角色。
+      const 头 = 留[0];
+      const 切 = 画师词在块内的位置(头.body);
+      if (切 > 0) {
+        删掉 += 头.body.slice(0, 切).trim().length;
+        留 = [{ start: 头.start + 切, end: 头.end, body: 头.body.slice(切) }, ...留.slice(1)];
+      }
     }
-    const last = blocks.map((b, i) => (artistAt[i] !== null ? i : -1)).filter((i) => i >= 0).pop();
-    const next = blocks.find((b) => b.start > blocks[last].start);
-    if (next) return { cut: next.start, insert: "", how: "artist", artists };
-    return { cut: src.length, insert: "", how: "artist-tail", artists };
+    // 重组成标准形状：所有块之间恒为两个空行（块内部一个字都不动）
+    let 新文本 = 留.map((b) => b.body.trim()).join("\n\n\n");
+    if (which === "person") 新文本 = "\n\n\n" + 新文本;
+    else 新文本 = 新文本 + "\n\n\n";
+    return {
+      全文: true, insert: 新文本, how: "artist", artists, 删掉,
+      caret: which === "person" ? 0 : 新文本.length,
+    };
   }
 
   // 没有画师词：块数够就按递增法（人物块 → 画师块 → 动作块 顺序固定），
   // 人物块本来就跟后面隔着空行，所以只删掉它、不补空行（块数比"里面写了什么"可靠）
   if (blocks.length >= 2) {
-    return which === "person"
-      ? { cut: blocks[0].end, insert: "", how: "blocks", artists, blocks: blocks.length }
-      : { cut: blocks[blocks.length - 1].start, insert: "", how: "blank", artists };
+    if (which === "person") {
+      const cut = blocks[0].end;
+      return { 全文: true, insert: src.slice(cut), how: "blocks", artists,
+        删掉: src.slice(0, cut).trim().length, caret: 0 };
+    }
+    const cut = blocks[blocks.length - 1].start;
+    return { 全文: true, insert: src.slice(0, cut), how: "blank", artists,
+      删掉: src.slice(cut).trim().length, caret: cut };
   }
-  return { cut: which === "person" ? 0 : src.length, insert: "", how: "none", artists };
+  return { how: "none", artists };
 }
 
 // 把这段改动写进框里。
@@ -1483,54 +1696,56 @@ function replaceRange(el, text, start, end, insert) {
   try { el.dispatchEvent?.(new Event("input", { bubbles: true })); } catch (e) { /* 忽略 */ }
 }
 
-// 清人物：画师词之前全清，开头补两个空行，光标放第一行（粘上人物名就是三块结构）
+// 清人物：画师词之前全清，画师词上下各两个空行重置，光标回第一行（粘上人物名就是三块结构）
 function clearBeforeArtists(node) {
   const el = wv(node, "positive")?.element;
   if (!el || typeof el.value !== "string") return { ok: false, msg: "拿不到提示词框" };
   const text = el.value;
   const info = planClear(text, "person");
-  if (info.how === "none" || info.cut <= 0) {
+  if (!info.全文) {
     try { el.focus?.(); } catch (e) { /* 忽略 */ }
-    return { ok: false, ...info, msg: "画师词之前本来就没内容" };
+    return { ok: false, ...info, msg: "没找到画师词，也没有可分块的空行" };
   }
   try { el.focus?.(); } catch (e) { /* 忽略 */ }
-  const removed = text.slice(0, info.cut).trim().length;
-  replaceRange(el, text, 0, info.cut, info.insert || "");
-  try { el.setSelectionRange?.(0, 0); el.scrollTop = 0; } catch (e) { /* 忽略 */ }
+  if (info.insert === text) {
+    // 本来就是标准结构 → 不写、不动撤销栈（点了也不会多一条 Ctrl+Z）
+    try { el.setSelectionRange?.(info.caret, info.caret); } catch (e) { /* 忽略 */ }
+    return { ok: true, ...info, msg: "本来就是标准结构（画师词上下各两个空行）" };
+  }
+  replaceRange(el, text, 0, text.length, info.insert);
+  try { el.setSelectionRange?.(info.caret, info.caret); el.scrollTop = 0; } catch (e) { /* 忽略 */ }
   return {
-    ok: true, ...info, removed,
+    ok: true, ...info,
     msg: info.how === "blocks"
-      ? `已清空画师词之前的内容（没有画师词，按递增法切的三块，删了 ${removed} 字）`
-      : `已清空画师词之前的内容（识别到 ${info.artists} 个画师词，删了 ${removed} 字）`,
+      ? `已清空第一段（没找到画师词，按递增法切的三块，删了 ${info.删掉} 字）`
+      : (info.删掉 ? `已清空画师词之前的内容（删了 ${info.删掉} 字）` : "画师词之前本来就没内容")
+        + `；识别到 ${info.artists} 个画师词，上下空行已重置成两个`,
   };
 }
 
-// 清动作：画师词之后全清（与上一版行为一致，只是换成同一套分块器）
+// 清动作：画师词之后全清，画师词上下各两个空行重置，光标停在场景那一格
 function clearSceneAfterArtists(node) {
   const el = wv(node, "positive")?.element;
   if (!el || typeof el.value !== "string") return { ok: false, msg: "拿不到提示词框" };
   const text = el.value;
   const info = planClear(text, "scene");
-  if (info.cut >= text.length) {
+  if (!info.全文) {
     try { el.focus?.(); } catch (e) { /* 忽略 */ }
-    return {
-      ok: false, ...info,
-      msg: info.how === "artist-tail" ? "画师词后面本来就没内容"
-        : info.how === "blocks" ? "只有一块，没找到可分的地方"
-          : "没找到画师词，也没找到空行",
-    };
+    return { ok: false, ...info, msg: "没找到画师词，也没有可分块的空行" };
   }
   try { el.focus?.(); } catch (e) { /* 忽略 */ }
-  const removed = text.length - info.cut;
-  replaceRange(el, text, info.cut, text.length, "");
-  try { el.scrollTop = el.scrollHeight; } catch (e) { /* 忽略 */ }   // 光标在末尾，滚到底看得见
+  if (info.insert === text) {
+    try { el.setSelectionRange?.(info.caret, info.caret); } catch (e) { /* 忽略 */ }
+    return { ok: true, ...info, msg: "本来就是标准结构（画师词上下各两个空行）" };
+  }
+  replaceRange(el, text, 0, text.length, info.insert);
+  try { el.setSelectionRange?.(info.caret, info.caret); el.scrollTop = el.scrollHeight; } catch (e) { /* 忽略 */ }
   return {
-    ok: true, ...info, removed,
-    msg: (info.how === "artist" || info.how === "artist-tail")
-      ? `已清空画师词之后的场景（识别到 ${info.artists} 个画师词，删了 ${removed} 字）`
-      : info.how === "blocks"
-        ? `已清空动作场景（没有画师词，按递增法切的三块，删了 ${removed} 字）`
-        : `已清空最后一段（没找到画师词，按最后一个空行切的，删了 ${removed} 字）`,
+    ok: true, ...info,
+    msg: info.how === "blank"
+      ? `已清空最后一段（没找到画师词，按最后一个空行切的，删了 ${info.删掉} 字）`
+      : (info.删掉 ? `已清空画师词之后的场景（删了 ${info.删掉} 字）` : "画师词后面本来就没内容")
+        + `；识别到 ${info.artists} 个画师词，上下空行已重置成两个`,
   };
 }
 
@@ -1546,10 +1761,28 @@ function setupSnippets(node) {
 
   // 词库框是「浮层」：挂在页面 body 上、fixed 定位，从箭头那里往右下方展开。
   // 不进节点的控件流 —— 那样会占高度、还会跑到横竖方按钮下面去。
+  // 尺寸可拖右下角，记在 node.properties.nai_snippets_size 里（跟「角」面板同一套），
+  // 关掉再开、乃至重启 ComfyUI 之后都还是你拉过的大小。
+  const SNIP_W = 620, SNIP_H = 420;
+  const snipMinW = 420, snipMinH = 220;
+  const readSnipSize = () => {
+    const s = node.properties?.nai_snippets_size || {};
+    const vw = Number(window.innerWidth) || 1920;
+    const vh = Number(window.innerHeight) || 1080;
+    const num = (v, d) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : d);
+    return {
+      w: Math.max(snipMinW, Math.min(num(s.w, SNIP_W), vw - 20)),
+      h: Math.max(snipMinH, Math.min(num(s.h, SNIP_H), vh - 20)),
+    };
+  };
+  const snipSize = readSnipSize();
   const wrap = document.createElement("div");
   wrap.style.cssText =
     "position:fixed;z-index:10000;display:none;flex-direction:column;gap:5px;" +
-    "width:462px;max-height:280px;overflow:auto;padding:6px 7px;border-radius:8px;" +
+    `width:${snipSize.w}px;height:${snipSize.h}px;` +
+    `min-width:${snipMinW}px;min-height:${snipMinH}px;` +
+    "resize:both;overflow:hidden;box-sizing:border-box;" +
+    "padding:6px 7px;border-radius:8px;" +
     "background:#232a36;border:1px solid rgba(140,180,255,.4);" +
     "box-shadow:0 10px 28px rgba(0,0,0,.5)";
 
@@ -1598,7 +1831,8 @@ function setupSnippets(node) {
   wrap.append(form);
 
   const chips = document.createElement("div");
-  chips.style.cssText = "display:flex;flex-wrap:wrap;gap:5px;max-height:64px;overflow-y:auto";
+  chips.style.cssText = "display:flex;flex-wrap:wrap;gap:5px;flex:1;min-height:0;overflow-y:auto;"
+    + "align-content:flex-start;align-items:flex-start";
   wrap.append(chips);
 
   function render() {
@@ -1738,30 +1972,65 @@ function setupSnippets(node) {
     persist();
   });
 
-  // 展开写回：把提示词框里的别名换成实际词（要分享工作流给别人时点一下，
-  // 别人没有你的词库也能发出同样的词）
+  // 展开写回（可来回切）：
+  //   第一次点 → 把别名换成实际词，同时记下原文；按钮变「收回写回」
+  //   第二次点 → 还原成展开前的原样；按钮变回「展开写回」
+  let 展开备份 = null;                 // {positive: "...", negative: "..."} 或 null
+
+  const 写回框 = (name, text) => {
+    const w = wv(node, name);
+    const el = w?.element;
+    if (!w) return false;
+    const 旧值 = String(w.value ?? "");
+    if (el) el.value = text;
+    w.value = text;
+    try { el?.dispatchEvent?.(new Event("input", { bubbles: true })); } catch (e) { /* 忽略 */ }
+    node.onWidgetChanged?.(name, text, 旧值, w);
+    return true;
+  };
+
   btnExpand.addEventListener("click", async () => {
+    // ---------- 收回 ----------
+    if (展开备份) {
+      let 回 = 0;
+      for (const name of ["positive", "negative"]) {
+        if (展开备份[name] === undefined) continue;
+        if (写回框(name, 展开备份[name])) 回 += 1;
+      }
+      展开备份 = null;
+      btnExpand.textContent = "展开写回";
+      hint.textContent = 回 ? `已收回 ${回} 个提示词框` : "没有可收回的";
+      return;
+    }
+
+    // ---------- 展开 ----------
     let changed = 0;
+    const 备份 = {};
     for (const name of ["positive", "negative"]) {
       const w = wv(node, name);
       const el = w?.element;
-      if (!el) continue;
-      const value = String(el.value ?? "");
+      if (!w) continue;
+      const value = String(w.value ?? (el?.value ?? ""));
       if (!value.trim()) continue;
       try {
         const r = await postJSON("/nai_quick/expand", { text: value });
         if (r?.ok && typeof r.text === "string" && r.text !== value) {
-          el.value = r.text;
-          w.value = r.text;
-          try { el.dispatchEvent(new Event("input", { bubbles: true })); } catch (e) { /* 忽略 */ }
+          备份[name] = value;              // 记下展开前的原文
+          写回框(name, r.text);
           changed += 1;
-          node.onWidgetChanged?.(name, r.text, value, w);
         }
       } catch (e) {
         console.warn("[NAI 快捷出图] 展开失败：", e);
       }
     }
-    hint.textContent = changed ? `已展开写回 ${changed} 个提示词框` : "没有需要展开的别名";
+
+    if (changed) {
+      展开备份 = 备份;
+      btnExpand.textContent = "收回写回";
+      hint.textContent = `已展开写回 ${changed} 个提示词框（再点一下收回）`;
+    } else {
+      hint.textContent = "没有需要展开的别名";
+    }
   });
 
   // 浮层挂到页面 body 上（这样不受节点自身的定位/裁剪影响，也不会挤到控件流里）
@@ -1770,6 +2039,26 @@ function setupSnippets(node) {
   } catch (e) {
     console.warn("[NAI 快捷出图] 快捷词浮层挂载失败：", e);
   }
+  // 拖完右下角把尺寸记下来（读实际像素，不用自己算差值）
+  const 读像素 = (el, prop) => {
+    const rect = el?.getBoundingClientRect?.();
+    const fromRect = typeof rect === "object" && rect
+      ? Number(rect[prop === "width" ? "width" : "height"]) : 0;
+    const fromStyle = parseFloat(String(el?.style?.[prop] || ""));
+    return Math.round(fromStyle || fromRect || 0);
+  };
+  let 存尺寸计时 = 0;
+  const 存尺寸 = () => {
+    node.properties = node.properties || {};
+    node.properties.nai_snippets_size = {
+      w: 读像素(wrap, "width") || snipSize.w,
+      h: 读像素(wrap, "height") || snipSize.h,
+    };
+  };
+  wrap.addEventListener("mouseup", () => {
+    if (存尺寸计时) clearTimeout(存尺寸计时);
+    存尺寸计时 = setTimeout(() => { 存尺寸计时 = 0; 存尺寸(); }, 300);
+  });
   node.nai_snippet_popover = wrap;      // 方便调试/测试拿到这个浮层
 
   // 入口：正面提示词框右上角的一个小胶囊（词 | 角），浮在上面不占布局高度。
@@ -1803,9 +2092,13 @@ function setupSnippets(node) {
 
   const tabWords = mkTab("词");
   const tabChars = mkTab("角");
+  const tabUndo = mkTab("撤");
+  tabUndo.title = "撤销上一步（等于 Ctrl+Z）";
   const tabSep = mkTab("");
   tabSep.style.cssText = "width:1px;height:10px;padding:0;background:rgba(255,255,255,.14)";
-  row1.append(tabWords, tabSep, tabChars);
+  const tabSep2 = mkTab("");
+  tabSep2.style.cssText = "width:1px;height:10px;padding:0;background:rgba(255,255,255,.14)";
+  row1.append(tabWords, tabSep, tabChars, tabSep2, tabUndo);
 
   // 第二行：两个清理动作
   const tabClearPerson = mkTab("清人物");
@@ -1830,12 +2123,34 @@ function setupSnippets(node) {
   const wire = (btn, fn, paint, label) => {
     btn.addEventListener("click", (ev) => {
       ev?.stopPropagation?.();
+      // 改之前存一份，原生撤销栈不给面子时用
+      const el0 = wv(node, "positive")?.element;
+      if (el0) node.nai_undo_snapshot = el0.value;
       const r = fn(node);
       btn.title = r.msg + "\n（Ctrl+Z 可撤销）";
       paint(r.ok ? "✓ 已清" : "没什么可清");
       if (node.nai_panel?.est && !r.ok) node.nai_panel.est.textContent += `\n${label}：` + r.msg;
     });
   };
+  // 「撤」：等于 Ctrl+Z。先让提示词框拿到焦点再发原生 undo；
+  // 撤不动（有些浏览器对 execCommand 的限制）就用上面存的那份快照。
+  const paintUndo = painter(tabUndo, "撤");
+  tabUndo.addEventListener("click", (ev) => {
+    ev?.stopPropagation?.();
+    const el = wv(node, "positive")?.element;
+    if (!el) { paintUndo("拿不到框"); return; }
+    try { el.focus?.(); } catch (e) { /* 忽略 */ }
+    let 成了 = false;
+    try { 成了 = document.execCommand("undo") === true; } catch (e) { 成了 = false; }
+    if (!成了 && node.nai_undo_snapshot !== undefined && el.value !== node.nai_undo_snapshot) {
+      el.value = node.nai_undo_snapshot;
+      try { el.dispatchEvent?.(new Event("input", { bubbles: true })); } catch (e) { /* 忽略 */ }
+      成了 = true;
+    }
+    paintUndo(成了 ? "✓ 撤了" : "撤不动");
+    refreshEstimate(node, node.nai_panel);
+  });
+
   wire(tabClearPerson, clearBeforeArtists, paintPerson, "清人物");
   wire(tabClearScene, clearSceneAfterArtists, paintScene, "清动作");
   node.nai_clear_before = () => clearBeforeArtists(node);
@@ -1850,6 +2165,7 @@ function setupSnippets(node) {
   };
   node.nai_pill = arrow;
   node.nai_pill_tab_chars = tabChars;
+  node.nai_pill_undo = tabUndo;
   node.nai_pill_clear_person = tabClearPerson;
   node.nai_pill_clear_scene = tabClearScene;
   node.nai_refresh_tabs = paintTabs;
@@ -2363,6 +2679,9 @@ function setupCharacters(node) {
 
   function setOpen(open) {
     openState.open = open;
+    // 记住开关状态，重开 ComfyUI 后由 onConfigure 恢复（不然数据在、面板却关着）
+    node.properties = node.properties || {};
+    node.properties.nai_chars_open = !!open;
     if (open) {
       if (node.nai_snippets_close) node.nai_snippets_close();   // 两个浮层只开一个
       place();
@@ -2379,6 +2698,7 @@ function setupCharacters(node) {
     node.nai_refresh_tabs?.();
   }
   node.nai_chars_close = () => setOpen(false);
+  node.nai_chars_open = (v) => setOpen(v !== false);
   node.nai_paint_chars_tab = () => {
     const on = ";background:rgba(255,255,255,.13);color:rgba(255,255,255,.88)";
     const off = ";color:rgba(255,255,255,.78)";
@@ -2475,6 +2795,10 @@ function setupNode(node) {
   // 参考图那一行：两半按钮（图1 / 图2），接管两个隐藏的下拉
   setupReferenceRow(node);
 
+  // 自定义尺寸那一行（宽 × 高），接管两个隐藏的数字框；填完预设值再刷一次预估
+  setupSizeRow(node);
+  refreshEstimate(node, panel);
+
   // 控件之间不再额外插空白：每个控件自带 15px 上下留白，已经够了
   // （以前在正面框/按钮行上下插过 16px、30px 的空白，叠起来太占地方）
 
@@ -2485,7 +2809,8 @@ function setupNode(node) {
   } catch (e) { /* 忽略 */ }
 
   // 分组标题条（可点，收起/展开）+ 按内容把节点高度调好
-  setupFoldGroups(node);
+  setupAutoRefName(node);
+setupFoldGroups(node);
   try {
     node.arrange();
     node.setDirtyCanvas(true, true);
@@ -2494,7 +2819,8 @@ function setupNode(node) {
   console.log(`[NAI 快捷出图] 面板已挂载（DOM 控件：${ok}）`, panel.est.textContent);
 
   const watch = ["size_tier", "size_direction", "follow_reference", "steps",
-                 "reference", "reference2", "ref_strength", "model", "characters"];
+                 "reference", "reference2", "ref_strength", "model", "characters",
+                 "size_width", "size_height"];
   const orig = node.onWidgetChanged?.bind(node);
   node.onWidgetChanged = function (name, ...rest) {
     const r = orig ? orig(name, ...rest) : undefined;
@@ -2503,6 +2829,8 @@ function setupNode(node) {
     } else if (watch.includes(name)) {
       // 重新勾上「尺寸跟随参考图比例」时，按钮高亮要切回参考图朝向
       if (name === "follow_reference") this.nai_dir_paint?.();
+      // 换了档位或方向 → 用官方预设覆盖自定义尺寸（用户明确要"覆盖"）
+      if (name === "size_tier" || name === "size_direction") applyPresetSize(this);
       refreshEstimate(this, panel);
     }
     return r;
@@ -2541,21 +2869,22 @@ function setupNode(node) {
     // 不重画的话按钮高亮会停在默认值上 —— 看起来"选了竖图"，实际值是横图。
     clampComboValues(this);
     dirButtons?.paint();
+    // 载入工作流后把「宽 * 高」那一行同步过来（值是 0 就显示当前档位的预设数字）
+    this.nai_size_row?.刷新?.();
+    // 参考图名字：载入后按当前参考图重算一遍（旧片段先删再加，不会叠）
+    this.nai_auto_ref_sync?.();
+    // 角色卡浮层：上次开着就打开
+    if (this.properties?.nai_chars_open) this.nai_chars_open?.(true);
     refreshEstimate(this, panel);
     return r;
   };
 
-  // 出图完成后把这次的真实种子显示出来（后端通过 ui.nai_seed 回传）。
-  // 种子框填 0 时真实值是随机的，不显示出来就没法复现同一张图。
+  // 出图完成后刷新一次额度（真实种子只写进后端日志，面板不显示）
   const api = window.comfyAPI?.api?.api;
   if (api?.addEventListener) {
     api.addEventListener("executed", (e) => {
       const d = e?.detail;
       if (!d || String(d.node) !== String(node.id)) return;
-      const seed = d.output?.nai_seed?.[0];
-      if (seed !== undefined) {
-        panel.seedLine.textContent = `本次种子：${seed}（想复现就填进「种子」框）`;
-      }
       // 出图会消耗额度（点数 / 剩余百分比都变），等几秒让服务端记完账再刷新一次
       setTimeout(() => {
         if ((wv(node, "token")?.value || "").trim()) fetchAccount(node, panel, true).catch(() => {});
@@ -2591,7 +2920,7 @@ function hookSaveNode(nodeType) {
 //   · 下拉箭头    没有 testid，按"组内非运行键的 button"兜底隐藏
 // 前端升级后类名若变了，最坏情况只是"不隐藏了"，不影响任何功能。
 const QUEUE_TRIM = {
-  on: true,          // 不想隐藏就改成 false
+  on: false,         // 之前为了界面简洁把它关了；改回 true 会重新隐藏批次框/下拉/齿轮
   batch: true,       // ① 批次数量
   arrow: true,       // ③ 下拉箭头
   gear: true,        // ④ 齿轮

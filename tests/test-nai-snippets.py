@@ -26,8 +26,8 @@ import tempfile
 
 from PIL import Image
 
-NODE_DIR = r"E:\mby33\Documents\ComfyUI\ComfyUI\custom_nodes\nai_size_steps"
-sys.path.insert(0, r"E:\mby33\Documents\ComfyUI\ComfyUI")
+NODE_DIR = PLUGIN_DIR_S
+sys.path.insert(0, COMFY_ROOT_S)
 
 
 def load(name, path):
@@ -63,7 +63,7 @@ snip._path = lambda: tmp
 
 check("文件还不存在时读成空词库", snip.load() == [])
 
-saved = snip.save([{"name": "厚涂", "text": "0.75::artist:cogecha::"},
+saved = snip.save([{"name": "厚涂", "text": "0.75::artist:fourth artist::"},
                    {"name": "校服", "text": "school uniform"}])
 check("写进去再读出来内容一致", snip.load() == saved and len(snip.load()) == 2,
       json.dumps(snip.load(), ensure_ascii=False))
@@ -91,15 +91,15 @@ with open(tmp, "w", encoding="utf-8") as f:
 check("词库文件坏了也不会崩，当空库处理", snip.load() == [])
 
 # ---------------- 1.5) 别名展开（提示词里写外显名，发出去是实际词） ----------------
-REAL_V5 = (",0.75::artist:ningen mame::, 0.75::artist:chen bin::, 0.75::artist:wlop::, "
-           "0.75::artist:cogecha::, 0.75::artist:ogipote::, 0.75::artist:ciloranko::, "
-           "0.75::artist:miyase mahiro::,year 2023,1.5::Low brightness,underexposure::, "
+REAL_V5 = (",0.75::artist:sample artist::, 0.75::artist:other artist::, 0.75::artist:third artist::, "
+           "0.75::artist:fourth artist::, 0.75::artist:fifth artist::, 0.75::artist:sixth artist::, "
+           "0.75::artist:seventh artist::,year 2023,1.5::Low brightness,underexposure::, "
            " -2::pale colors,::-2::overexposure,::,  ")
 ALIASES = [{"name": "V5", "text": REAL_V5}, {"name": "厚涂", "text": "thick painting"}]
 
 out, hits = snip.expand("1girl, V5, solo, standing", ALIASES)
 check("他的例子：V5 → 那一整串实际词（逗号/空格都规整过）",
-      out.startswith("1girl, 0.75::artist:ningen mame::") and out.endswith("::, solo, standing")
+      out.startswith("1girl, 0.75::artist:sample artist::") and out.endswith("::, solo, standing")
       and ",," not in out and "  " not in out and hits == ["V5"],
       out[:80] + " …")
 
@@ -206,7 +206,7 @@ with contextlib.redirect_stdout(LOG2):
 sent = CAPTURED["payload"]["parameters"]["v4_prompt"]["caption"]["base_caption"]
 sent_neg = CAPTURED["payload"]["parameters"]["negative_prompt"]
 check("真发出去的正面提示词里已经是实际词（框里只写了 V5）",
-      "0.75::artist:ningen mame::" in sent and "V5" not in sent, sent[:70] + " …")
+      "0.75::artist:sample artist::" in sent and "V5" not in sent, sent[:70] + " …")
 check("负面提示词里的别名也展开了",
       "thick painting" in sent_neg and "厚涂" not in sent_neg, sent_neg[:60])
 check("日志里打印了展开对照",

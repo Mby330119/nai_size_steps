@@ -25,7 +25,7 @@ const check = (name, ok, extra = '') => {
 
 // ---- 浏览器环境打桩 ----
 let SNIPPET_ITEMS = [
-  { name: '厚涂', text: '0.75::artist:cogecha::' },
+  { name: '厚涂', text: '0.75::artist:fourth artist::' },
   { name: '厚涂涂法', text: '厚涂涂法' },
 ];
 const fetchCalls = [];
@@ -202,7 +202,7 @@ function makeNode(values) {
       // 参考图在「尺寸档位」上面（2026-09-22 调的顺序）
       { name: 'reference', value: values.reference,
         options: { values: ['(不使用，随机画)', 'example.png', 'second.png'] } },
-      { name: 'size_tier', value: values.size_tier, options: { values: ['常规图', '大图'] } },
+      { name: 'size_tier', value: values.size_tier, options: { values: ['常规图', '大图', '壁纸'] } },
       { name: 'size_direction', value: values.size_direction, options: { values: ['竖图', '横图', '方图'] } },
       { name: 'token', value: values.token }, { name: 'proxy', value: values.proxy },
       { name: 'model', value: values.model, options: { values: ['V4.5 完整版', 'V5 完整版'] } },
@@ -219,6 +219,9 @@ function makeNode(values) {
         options: { values: ['(不使用，随机画)', 'example.png', 'second.png'] } },
       // 真前端会给「可上传的下拉框」再挂一个控件，名字就叫 upload（值 "image"）
       { name: 'upload', value: 'image', hidden: true },
+      // 自定义尺寸（宽 × 高，追加在末尾；界面由「宽 * 高」那一行接管，0 = 跟随档位）
+      { name: 'size_width', value: values.size_width ?? 0, label: '自定义宽（0 = 跟随档位）' },
+      { name: 'size_height', value: values.size_height ?? 0, label: '自定义高（0 = 跟随档位）' },
     ],
     properties: {},
     size: [580, 980],
@@ -263,7 +266,7 @@ function makeNode(values) {
 }
 
 const base = {
-  token: '', proxy: 'http://127.0.0.1:7897', model: 'V4.5 完整版', positive: 'x', negative: '',
+  token: '', proxy: 'http://127.0.0.1:7890', model: 'V4.5 完整版', positive: 'x', negative: '',
   size_tier: '常规图', size_direction: '竖图', follow_reference: true, steps: 28,
   reference: '(不使用，随机画)', ref_strength: 1.0, seed: 0,
   ref_type: '角色', ref_fidelity: 1.0, characters: '',
@@ -320,8 +323,9 @@ const wpos = (n) => a.node.widgets.find((w) => w.name === n);
 
   // 永远不显示的控件，展开分组也不能放出来
   setupEl.click();
-  check('展开「设置」也不会放出 characters / size_direction',
-    wpos('characters').hidden === true && wpos('size_direction').hidden === true);
+  check('展开「设置」也不会放出 characters / size_direction / 自定义尺寸的两个真框',
+    wpos('characters').hidden === true && wpos('size_direction').hidden === true
+    && wpos('size_width').hidden === true && wpos('size_height').hidden === true);
   setupEl.click();
 
   // 参考类型/强度/保真度现在收在「设置」组末尾
@@ -365,9 +369,10 @@ const order = a.node.widgets.map((w) => w.name);
 check('顺序 = 正面词 → 按钮 → 参考图一行(两半) → 设置',
   order.join(',') === [
     'positive', 'nai_direction', 'reference', 'nai_reference', 'reference2',
-    'nai_fold_setup', 'size_tier', 'size_direction', 'negative',
+    'nai_fold_setup', 'size_tier', 'nai_size_custom', 'size_direction', 'negative',
     'token', 'proxy', 'model', 'follow_reference', 'steps', 'seed',
-    'ref_type', 'ref_strength', 'ref_fidelity', 'characters', 'upload', 'naiq_panel',
+    'ref_type', 'ref_strength', 'ref_fidelity', 'characters', 'upload',
+    'size_width', 'size_height', 'naiq_panel',
   ].join(','),
   order.join(' → '));
 check('不再有额外的空白间隔控件（控件自带的 15px 留白已经够，省空间）',
@@ -647,11 +652,11 @@ check('重新打开工作流能从 properties 恢复高度', rp.options.getMinHe
   };
 
   // ① 他真实的格式：人物 / 画师（带权重 0.75::）/ 动作场景（1girl 在这块里，不能动）
-  const p1 = 'siesta(tantei wa mou, shindeiru),\n\n0.75::artist:ningen mame::, 0.75::artist:chen bin::,\n\n1girl, solo, indoors, dim light';
+  const p1 = 'sample girl(sample work, part two),\n\n0.75::artist:sample artist::, 0.75::artist:other artist::,\n\n1girl, solo, indoors, dim light';
   const a1 = mk(p1);
   a1.btn.fire('click', { stopPropagation() {} });
   check('① 清人物：画师词之前的内容被清掉，权重前缀 0.75:: 完整保留',
-    a1.el.value === '\n\n\n0.75::artist:ningen mame::, 0.75::artist:chen bin::,\n\n1girl, solo, indoors, dim light',
+    a1.el.value === '\n\n\n0.75::artist:sample artist::, 0.75::artist:other artist::,\n\n\n1girl, solo, indoors, dim light',
     JSON.stringify(a1.el.value));
   check('① 动作场景里的 1girl 一个字没动', /1girl, solo, indoors, dim light$/.test(a1.el.value));
   check('① 光标回到第一行（粘上人物名就是三块结构）',
@@ -678,15 +683,16 @@ check('重新打开工作流能从 properties 恢复高度', rp.options.getMinHe
       const n = makeNode({ ...base });
       const el = n.node.widgets.find((w) => w.name === 'positive').element;
       el.ownerDocument = globalThis.document;       // 真 DOM 里 textarea 自带这个
-      el.value = 'siesta(x),\n\n0.75::artist:a::,\n\n1girl, solo';
+      el.value = 'sample girl(x),\n\n0.75::artist:a::,\n\n1girl, solo';
       el.selectionStart = 0; el.selectionEnd = 0;
       n.node.nai_clear_scene();
       check('清动作走 execCommand("insertText") —— 这样 Ctrl+Z 才撤得回来',
-        calls.length === 1 && calls[0][0] === 'insertText' && calls[0][2] === ''
+        calls.length === 1 && calls[0][0] === 'insertText'
+        && calls[0][2] === 'sample girl(x),\n\n\n0.75::artist:a::,\n\n\n'
         && !(el.rangeTextCalls || []).length,
         `execCommand ${JSON.stringify(calls)} / setRangeText ${JSON.stringify(el.rangeTextCalls)}`);
       check('清动作仍然把值改对了（execCommand 路径下也要对）',
-        el.value === 'siesta(x),\n\n0.75::artist:a::,\n\n', JSON.stringify(el.value));
+        el.value === 'sample girl(x),\n\n\n0.75::artist:a::,\n\n\n', JSON.stringify(el.value));
     } finally {
       globalThis.document.execCommand = realExec;
     }
@@ -694,10 +700,10 @@ check('重新打开工作流能从 properties 恢复高度', rp.options.getMinHe
     // execCommand 不可用时退回 setRangeText：值照样对，只是撤销不了
     const n2 = makeNode({ ...base });
     const el2 = n2.node.widgets.find((w) => w.name === 'positive').element;
-    el2.value = 'siesta(x),\n\n0.75::artist:a::,\n\n1girl, solo';
+    el2.value = 'sample girl(x),\n\n0.75::artist:a::,\n\n1girl, solo';
     n2.node.nai_clear_scene();
     check('execCommand 不可用时退回 setRangeText（值照样对）',
-      el2.value === 'siesta(x),\n\n0.75::artist:a::,\n\n' && (el2.rangeTextCalls || []).length === 1,
+      el2.value === 'sample girl(x),\n\n\n0.75::artist:a::,\n\n\n' && (el2.rangeTextCalls || []).length === 1,
       JSON.stringify(el2.value));
   }
 
@@ -717,25 +723,32 @@ check('重新打开工作流能从 properties 恢复高度', rp.options.getMinHe
   const p2 = ',akiyama mizuki(project sekai),\n,iseri nina(girls band cry),\n\n0.75::artist:x::,\n\n1girl, solo';
   const a2 = mk(p2);
   a2.btn.fire('click', { stopPropagation() {} });
-  check('② 两行人物名一起清掉', a2.el.value === '\n\n\n0.75::artist:x::,\n\n1girl, solo', JSON.stringify(a2.el.value));
+  check('② 两行人物名一起清掉', a2.el.value === '\n\n\n0.75::artist:x::,\n\n\n1girl, solo', JSON.stringify(a2.el.value));
 
   // ③ Anima 的 @画师名
-  const p3 = 'kaname raana(bangdream),\n\n@ningen mame, @chen bin,\n\n1girl, solo';
+  const p3 = 'sample friend(bangdream),\n\n@sample artist, @other artist,\n\n1girl, solo';
   const a3 = mk(p3);
   a3.btn.fire('click', { stopPropagation() {} });
-  check('③ @画师名 也认得出', a3.el.value === '\n\n\n@ningen mame, @chen bin,\n\n1girl, solo',
+  check('③ @画师名 也认得出', a3.el.value === '\n\n\n@sample artist, @other artist,\n\n\n1girl, solo',
     JSON.stringify(a3.el.value));
 
-  // ④ 画师串已经在最前面（前面没东西可清）→ 一个字都不动，也不压空行
-  const p4 = ',\n0.75::artist:x::\n\n1girl';
+  // ④ 画师串已经在最前面（前面真的没东西）→ 不切内容，只把空行重置成两个
+  const p4 = '0.75::artist:x::\n\n1girl';
   const a4 = mk(p4);
   a4.btn.fire('click', { stopPropagation() {} });
-  check('④ 画师串已经在最前面时一个字都不动（画师条自己的逗号也留着）',
-    a4.el.value === p4 && /画师词之前本来就没内容/.test(String(a4.btn.title)),
+  check('④ 画师串已经在最前面时不切内容，只把空行重置成两个',
+    a4.el.value === '\n\n\n0.75::artist:x::\n\n\n1girl'
+    && /画师词之前本来就没内容/.test(String(a4.btn.title)),
     JSON.stringify(a4.el.value) + ' / ' + String(a4.btn.title).split('\n')[0]);
+  check('④ 行首悬空的分隔符（`,` 独占一行）也顺手清掉，不留孤零零一个逗号',
+    (() => {
+      const b = mk(',\n0.75::artist:x::\n\n1girl');
+      b.btn.fire('click', { stopPropagation() {} });
+      return b.el.value === '\n\n\n0.75::artist:x::\n\n\n1girl';
+    })(), '');
 
   // ⑤ 没有画师词 + 三块结构 → 按递增法切（人物 / 画师 / 动作 顺序固定）
-  const p5 = 'siesta(tantei wa mou),\nsomeone,\n\nindoors, dim light';
+  const p5 = 'sample girl(sample work),\nsomeone,\n\nindoors, dim light';
   const a5 = mk(p5);
   a5.btn.fire('click', { stopPropagation() {} });
   check('⑤ 没画师词时按递增法：把第一块（人物）清掉（原来隔开的空行还在）',
@@ -746,9 +759,33 @@ check('重新打开工作流能从 properties 恢复高度', rp.options.getMinHe
   // ⑥ 空框：不动，给个说明
   const a6 = mk('');
   a6.btn.fire('click', { stopPropagation() {} });
-  check('⑥ 空框时不动它，只说"画师词之前本来就没内容"',
-    a6.el.value === '' && /画师词之前本来就没内容/.test(String(a6.btn.title)),
+  check('⑥ 空框时不动它，只说没找到画师词',
+    a6.el.value === '' && /没找到画师词/.test(String(a6.btn.title)),
     String(a6.btn.title).split('\n')[0]);
+
+  // ⑦ ★ 退化回归：空行被吃光、整段并成一块之后，点一次就应该恢复成多块结构。
+  //    老代码在这里会永久卡死（insert 被跳过 → 空行再也补不回来，
+  //    旧人物名还会粘在画师词前面）。
+  const 退化 = ',dehya(x),\n,2::loli::,\n0.75::artist:a::,\n1girl, solo';
+  const a7 = mk(退化);
+  check('⑦ 起点确实是一整块（没有空行）',
+    a7.el.value.split(/\n\s*\n/).length === 1, JSON.stringify(a7.el.value));
+  a7.btn.fire('click', { stopPropagation() {} });
+  check('⑦ 退化状态点一下清人物 → 结构恢复（不再卡在一整块）',
+    a7.el.value === '\n\n\n0.75::artist:a::,\n1girl, solo', JSON.stringify(a7.el.value));
+  check('⑦ 同一块里粘在画师词前面的旧人物名/风格词也一起切掉了',
+    !/dehya/.test(a7.el.value) && !/loli/.test(a7.el.value), JSON.stringify(a7.el.value));
+  check('⑦ 人物名粘进去之后正好隔两个空行',
+    (',新角色(x),' + a7.el.value).split('0.75')[0].endsWith('\n\n\n'),
+    JSON.stringify(('新角色(x),' + a7.el.value).slice(0, 20)));
+  // 再点一次：已经是标准结构 → 不该再写一次、不该多进一条撤销栈
+  {
+    const 栈前 = (a7.el.rangeTextCalls || []).length;
+    a7.btn.fire('click', { stopPropagation() {} });
+    check('⑦ 已经是标准结构时再点一次不写、不动撤销栈',
+      (a7.el.rangeTextCalls || []).length === 栈前 && /本来就是标准结构/.test(String(a7.btn.title)),
+      `setRangeText ${(a7.el.rangeTextCalls || []).length} 次 / ${String(a7.btn.title).split('\n')[0]}`);
+  }
 }
 
 // ---- 「清动作」按钮：清掉画师词之后的场景，光标停在原位，接着 Ctrl+V ----
@@ -763,19 +800,20 @@ check('重新打开工作流能从 properties 恢复高度', rp.options.getMinHe
   const sceneBtn = (pill) => pill.children[1].children[1];
 
   // ① NAI 写法（他真实的格式）
-  const p1 = 'siesta(tantei wa mou, shindeiru),\n\n0.75::artist:ningen mame::, 0.75::artist:chen bin::,\n\n1girl, solo, indoors, dim light';
+  const p1 = 'sample girl(sample work, part two),\n\n0.75::artist:sample artist::, 0.75::artist:other artist::,\n\n1girl, solo, indoors, dim light';
   const a1 = mk(p1);
   const clearTab = sceneBtn(a1.pill);
   check('胶囊第二行第二个是「清动作」', clearTab?.textContent === '清动作', String(clearTab?.textContent));
   clearTab.fire('click', { stopPropagation() {} });
-  check('① 人物块 + 画师块 原样保留（连后面的空行也留着）',
-    a1.el.value === 'siesta(tantei wa mou, shindeiru),\n\n0.75::artist:ningen mame::, 0.75::artist:chen bin::,\n\n',
+  check('① 人物块 + 画师块 原样保留（画师词下面留足两个空行）',
+    a1.el.value === 'sample girl(sample work, part two),\n\n\n0.75::artist:sample artist::, 0.75::artist:other artist::,\n\n\n',
     JSON.stringify(a1.el.value));
   check('① 光标正好落在动作场景原来的位置（= 画师词下面空一行）',
     a1.el.selectionStart === a1.el.value.length && a1.el.selectionEnd === a1.el.value.length,
     `光标 ${a1.el.selectionStart} / 长度 ${a1.el.value.length}`);
-  check('① 是用 setRangeText 清的（Ctrl+Z 能撤销）',
-    (a1.el.rangeTextCalls || []).length === 1 && a1.el.rangeTextCalls[0][0] === '',
+  check('① 是用 setRangeText 清的（Ctrl+Z 能撤销）—— 整段替换，一次一条撤销记录',
+    (a1.el.rangeTextCalls || []).length === 1 && a1.el.rangeTextCalls[0][1] === 0
+    && a1.el.rangeTextCalls[0][2] === p1.length && a1.el.rangeTextCalls[0][3] === 'end',
     JSON.stringify(a1.el.rangeTextCalls));
   check('① 补发了 input 事件（否则出图还是旧词）',
     (a1.el.dispatched || []).includes('input'), JSON.stringify(a1.el.dispatched));
@@ -786,11 +824,11 @@ check('重新打开工作流能从 properties 恢复高度', rp.options.getMinHe
     String(clearTab.title).split('\n')[0]);
 
   // ② Anima 写法（@画师名）
-  const p2 = 'kaname raana(bangdream),\n\n@ningen mame, @chen bin, @wlop,\n\n1girl, solo, upper body';
+  const p2 = 'sample friend(bangdream),\n\n@sample artist, @other artist, @third artist,\n\n1girl, solo, upper body';
   const a2 = mk(p2);
   sceneBtn(a2.pill).fire('click', { stopPropagation() {} });
   check('② Anima 的 @画师名 也认得出',
-    a2.el.value === 'kaname raana(bangdream),\n\n@ningen mame, @chen bin, @wlop,\n\n',
+    a2.el.value === 'sample friend(bangdream),\n\n\n@sample artist, @other artist, @third artist,\n\n\n',
     JSON.stringify(a2.el.value));
 
   // ③ 没有画师词 → 按最后一个空行切
@@ -802,21 +840,23 @@ check('重新打开工作流能从 properties 恢复高度', rp.options.getMinHe
   check('③ 反馈里说明了是按空行切的（不装作认出了画师）',
     /没找到画师词/.test(String(sceneBtn(a3.pill).title)), String(sceneBtn(a3.pill).title).split('\n')[0]);
 
-  // ④ 画师词后面本来就没内容 → 不动它，并说明
+  // ④ 画师词后面本来就没内容 → 不切内容，但画师词下面的空行照样补足两个
   const p4 = '1girl, solo,\n\n0.75::artist:x::';
   const a4 = mk(p4);
   sceneBtn(a4.pill).fire('click', { stopPropagation() {} });
-  check('④ 画师在最后时不乱清（一个字都不动）', a4.el.value === p4, JSON.stringify(a4.el.value));
+  check('④ 画师在最后时不乱切（1girl 那块一个字不动），只把空行补足',
+    a4.el.value === '1girl, solo,\n\n\n0.75::artist:x::\n\n\n', JSON.stringify(a4.el.value));
   check('④ 说明了原因', /画师词后面本来就没内容/.test(String(sceneBtn(a4.pill).title)),
     String(sceneBtn(a4.pill).title).split('\n')[0]);
-  check('④ 没内容可清就不动撤销栈', !(a4.el.rangeTextCalls || []).length);
+  check('④ 补空行也是一次可撤销的编辑', (a4.el.rangeTextCalls || []).length === 1,
+    JSON.stringify(a4.el.rangeTextCalls));
 
-  // ⑤ 画师被拆在两个块里 → 取最后一个含画师词的块，两块都留
-  const p5 = 'siesta(x),\n\n0.75::artist:a::,\n\n0.75::artist:b::,\n\n1girl, solo';
+  // ⑤ 画师被拆在两个块里 → 取最后一个含画师词的块，两块都留，块间空行统一成两个
+  const p5 = 'sample girl(x),\n\n0.75::artist:a::,\n\n0.75::artist:b::,\n\n1girl, solo';
   const a5 = mk(p5);
   sceneBtn(a5.pill).fire('click', { stopPropagation() {} });
-  check('⑤ 画师分成两块时，两块都保留，只清场景',
-    a5.el.value === 'siesta(x),\n\n0.75::artist:a::,\n\n0.75::artist:b::,\n\n',
+  check('⑤ 画师分成两块时，两块都保留，只清场景（块间空行统一成两个）',
+    a5.el.value === 'sample girl(x),\n\n\n0.75::artist:a::,\n\n\n0.75::artist:b::,\n\n\n',
     JSON.stringify(a5.el.value));
 }
 
@@ -848,13 +888,14 @@ check('重新打开工作流能从 properties 恢复高度', rp.options.getMinHe
 }
 
 const zh = reopened.node.widgets.filter((w) => w.label && /[\u4e00-\u9fa5]/.test(w.label));
-check('16 个控件都拿到了中文标签', zh.length === 16, `实际 ${zh.length} 个`);
-check('挪动控件时没有误删控件，19 个真控件一个不少',
+check('18 个控件都拿到了中文标签', zh.length === 18, `实际 ${zh.length} 个`);
+check('挪动控件时没有误删控件，22 个真控件一个不少',
   (() => {
     const n = reopened.node.widgets.map((w) => w.name);
     const need = ['positive', 'negative', 'reference', 'reference2', 'size_tier', 'size_direction',
       'token', 'proxy', 'model', 'follow_reference', 'steps', 'ref_strength', 'seed', 'ref_type',
-      'ref_fidelity', 'characters', 'upload', 'naiq_panel', 'nai_direction'];
+      'ref_fidelity', 'characters', 'upload', 'size_width', 'size_height',
+      'naiq_panel', 'nai_direction', 'nai_size_custom'];
     return need.every((x) => n.includes(x)) && n[n.length - 1] === 'naiq_panel';
   })(),
   reopened.node.widgets.map((w) => w.name).join(','));
@@ -934,21 +975,21 @@ check('参考图下拉框不在纠正名单里（删掉的文件名保持原样�
   const m = makeNode({ ...base });
   m.node.onConfigure({
     widgets_values: [
-      ',wakaba mutsumi(bangdream)', '{{doll}},bad anatomy', '常规图', '竖图',
-      'pst-真实令牌', 'http://127.0.0.1:7897', 'V5 完整版', true, 28,
+      ',sample girl(bangdream)', '{{doll}},bad anatomy', '常规图', '竖图',
+      'pst-真实令牌', 'http://127.0.0.1:7890', 'V5 完整版', true, 28,
       'ba8f4a80-d131-479e-acb8-dbf5d2f918c1.png', 1, 0, '角色+风格', 1,
     ],
     widgets_values_named: {
-      positive: ',wakaba mutsumi(bangdream)', negative: '{{doll}},bad anatomy',
+      positive: ',sample girl(bangdream)', negative: '{{doll}},bad anatomy',
       size_tier: '常规图', size_direction: '竖图', token: 'pst-真实令牌',
-      proxy: 'http://127.0.0.1:7897', model: 'V5 完整版', follow_reference: true,
+      proxy: 'http://127.0.0.1:7890', model: 'V5 完整版', follow_reference: true,
       steps: 28, reference: 'ba8f4a80-d131-479e-acb8-dbf5d2f918c1.png',
       ref_strength: 1, seed: 0, ref_type: '角色+风格', ref_fidelity: 1,
     },
   });
   const g = (n) => m.node.widgets.find((w) => w.name === n).value;
   check('挪顺序后老工作流的令牌/代理没被串位',
-    g('token') === 'pst-真实令牌' && g('proxy') === 'http://127.0.0.1:7897',
+    g('token') === 'pst-真实令牌' && g('proxy') === 'http://127.0.0.1:7890',
     `token=${g('token')} proxy=${g('proxy')}`);
   check('挪顺序后尺寸档位还是「常规图」（没被参考图文件名顶掉）',
     g('size_tier') === '常规图' && g('size_direction') === '竖图',
@@ -1097,8 +1138,8 @@ check('参考图下拉框不在纠正名单里（删掉的文件名保持原样�
   };
   testBtn.click();
   await new Promise((r) => setTimeout(r, 20));
-  check('两行格式：点数丨剩余% / 延迟丨倒计时 + 周期长度（接口 25 → 剩余 25%，不是 75%）',
-    /^100  丨25%\n300ms 丨 2:11:2[78]  \(每 2:11:28 回升 1%\)$/.test(status.textContent),
+  check('两行格式：点数丨剩余% / 请求延迟（接口 25 → 剩余 25%，不是 75%）',
+    /^100  丨25%\n300ms$/.test(status.textContent),
     JSON.stringify(status.textContent));
   check('不堆多余信息（没有"余额/赠送/到期/用量/剩余"这些字）',
     !/余额|赠送|已购|到期|用量|剩余/.test(status.textContent), JSON.stringify(status.textContent));
@@ -1106,9 +1147,8 @@ check('参考图下拉框不在纠正名单里（删掉的文件名保持原样�
     String(status.textContent.split('\n').length));
   check('鼠标移上去能看到接口原文（方便自己核对）',
     /usage\.percent = 25/.test(String(status.title || '')), String(status.title || '').slice(0, 60));
-  check('悬停里写明「周期长度」而不是含糊的"还有多久"',
-    /回升周期：7888 秒 = 2:11:28 回升 1%/.test(String(status.title || '')),
-    String(status.title || '').split('\n')[1]);
+  check('悬停里不再出现周期长度',
+    !/回升周期/.test(String(status.title || '')), String(status.title || ''));
 
   // 实时更新：剩余额度会随时间回升（每 nextIn 秒 +1%），数字要自己往上走。
   // 用一个"回升很快"的样例（60 秒 +1%），这样不用真等两小时也能验。
@@ -1124,34 +1164,28 @@ check('参考图下拉框不在纠正名单里（删掉的文件名保持原样�
     };
     testBtn.click();
     await new Promise((r) => setTimeout(r, 20));
-    check('回升周期 60 秒时，倒计时显示 1:00 并标出周期',
-      /^100  丨25%\n300ms 丨 (0:59|1:00)  \(每 1:00 回升 1%\)$/.test(status.textContent),
+    check('刚查完就显示点数丨剩余% + 请求延迟，不带倒计时和周期',
+      /^100  丨25%\n300ms$/.test(status.textContent),
       JSON.stringify(status.textContent));
 
     // 关键：周期是从"上一次百分比变化"起算的，所以把「本周期起点」往前推 90 秒
-    // = 跨过 1 个回升点 → 百分比 +1、倒计时回到 0:30 前后
+    // = 跨过 1 个回升点 → 百分比 +1
     t.node.nai_usage.cycleFrom -= 90 * 1000;
     window.__usageTick && window.__usageTick();
     await new Promise((r) => setTimeout(r, 20));
     check('周期起点往前 90 秒 → 剩余 25% 自己变成 26%',
       /丨26%/.test(status.textContent), JSON.stringify(status.textContent));
-    check('倒计时也重算了（跨过 1 个周期后，剩 0:30 前后）',
-      /300ms 丨 0:(29|30|31)/.test(status.textContent), JSON.stringify(status.textContent));
 
-    // ★ 这一条是用户反问戳破的那个漏洞：重查拿到**同一个百分比**时，不许把倒计时清零
+    // ★ 这一条是用户反问戳破的那个漏洞：重查拿到**同一个百分比**时，不许把周期起点清零
     {
-      const before = status.textContent;
       t.node.nai_usage.at -= 6 * 60 * 1000;      // 假装超过 5 分钟没查了（触发定期重查）
+      const 起点 = t.node.nai_usage.cycleFrom;
       window.__usageTick && window.__usageTick();
       await new Promise((r) => setTimeout(r, 30));
-      const after = status.textContent;
-      const left = (s) => {
-        const m = String(s).match(/丨 (\d+):(\d+)\s+\(/);
-        return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
-      };
-      check('重查拿到同一个百分比 → 不重置倒计时（否则 +1% 永远等不到）',
-        left(after) <= left(before), `${JSON.stringify(before)} → ${JSON.stringify(after)}`);
-      check('同百分比重查后，周期起点保持不变',
+      check('重查拿到同一个百分比 → 周期起点没被重置（否则 +1% 永远等不到）',
+        t.node.nai_usage.cycleFrom === 起点,
+        `${起点} → ${t.node.nai_usage.cycleFrom}`);
+      check('同百分比重查后，周期起点仍是很久以前',
         Date.now() - t.node.nai_usage.cycleFrom > 60 * 1000,
         `${Math.round((Date.now() - t.node.nai_usage.cycleFrom) / 1000)} 秒`);
     }
@@ -1170,9 +1204,8 @@ check('参考图下拉框不在纠正名单里（删掉的文件名保持原样�
       t.node.nai_usage.at -= 6 * 60 * 1000;
       window.__usageTick && window.__usageTick();
       await new Promise((r) => setTimeout(r, 30));
-      check('服务器百分比变了（25→26）→ 按新周期重新开始（倒计时回到 1:00 附近）',
-        /丨26%/.test(status.textContent) && /丨 (0:59|1:00)  \(/.test(status.textContent),
-        JSON.stringify(status.textContent));
+      check('服务器百分比变了（25→26）→ 按新基准显示',
+        /丨26%/.test(status.textContent), JSON.stringify(status.textContent));
       check('周期起点被刷新成"现在"',
         Date.now() - t.node.nai_usage.cycleFrom < 5000,
         `${Math.round((Date.now() - t.node.nai_usage.cycleFrom) / 1000)} 秒`);
@@ -1180,33 +1213,33 @@ check('参考图下拉框不在纠正名单里（删掉的文件名保持原样�
     t.node.nai_usage.at = Date.now();
   }
 
-  // 心跳是每秒一次（倒计时才会秒动），而且**纯本地**：就算查询失败也不许停
+  // 心跳是每秒一次，而且**纯本地**：就算查询失败也不许停
   {
     check('额度心跳是每秒一次（不再 15 秒一跳）',
       intervals.some((x) => x.ms === 1000), intervals.map((x) => x.ms).slice(-4).join(','));
-    // 让服务器查询永远失败 → 倒计时仍必须继续走（这是"一直卡住不动"的病根）
+    // 让服务器查询永远失败 → 剩余百分比仍必须照本地周期往上走（这是"一直卡住不动"的病根）
     globalThis.fetch = (url, opts) => {
       fetchCalls.push({ url, body: opts?.body });
       if (url === '/nai_cloud/check') return Promise.reject(new Error('假装查询失败'));
       return Promise.resolve({ json: async () => ({ ok: true, items: SNIPPET_ITEMS }) });
     };
-    // 把本周期起点往前推 90 秒：这样"心跳还活着"就一定会算出不同的数字
-    t.node.nai_usage.cycleFrom -= 90 * 1000;
+    t.node.nai_usage.cycleFrom -= 90 * 1000;      // 往前推 90 秒 → 该跨过 1 个回升点
     const t0 = t.node.nai_usage.at;
-    t.node.nai_usage.at -= 6 * 60 * 1000;        // 超过 5 分钟 → 每拍都会去查一次（而且会失败）
-    window.__usageTick && window.__usageTick();  // 第一拍：去查，失败
+    t.node.nai_usage.at -= 6 * 60 * 1000;         // 超过 5 分钟 → 每拍都会去查一次（而且会失败）
+    window.__usageTick && window.__usageTick();   // 第一拍：去查，失败
     await new Promise((r) => setTimeout(r, 20));
     t.node.nai_usage.at = t0;
     const txt = status.textContent;
-    check('服务器查询失败时，倒计时照样在本地算（不会卡住不动）',
-      /丨\d+%/.test(txt) && /ms 丨 \d+:\d\d {2}\(每 /.test(txt), JSON.stringify(txt));
+    const 百分比 = Number((txt.match(/丨(\d+)%/) || [])[1]);
+    check('服务器查询失败时，剩余百分比照样在本地算（不会卡住不动）',
+      Number.isFinite(百分比) && 百分比 >= 26 && /\d+ms$/.test(txt), JSON.stringify(txt));
     check('查询失败也不影响心跳继续活着（每秒那一条还在）',
       intervals.filter((x) => x.ms === 1000).length >= 1, String(intervals.length));
     t.node.nai_usage.at = Date.now();
     t.node.nai_usage.cycleFrom = Date.now();
   }
 
-  // 真的"秒动"吗：把本地时间往前拨 1 秒再跑一拍，倒计时必须减 1 秒
+  // 本地时间越过一个周期边界时，剩余百分比自己 +1（不用重新联网）
   {
     globalThis.fetch = (url, opts) => {
       fetchCalls.push({ url, body: opts?.body });
@@ -1219,23 +1252,16 @@ check('参考图下拉框不在纠正名单里（删掉的文件名保持原样�
     };
     testBtn.click();
     await new Promise((r) => setTimeout(r, 20));
-    const t1 = status.textContent;
-    const realNow = Date.now;
-    Date.now = () => realNow() + 1000;            // 拨快 1 秒
+    t.node.nai_usage.cycleFrom -= 600 * 1000;     // 往前推整整一个周期
     window.__usageTick && window.__usageTick();
-    Date.now = realNow;
-    const t2 = status.textContent;
-    // 只认"分:秒"，算成总秒数比（后台那个真实 1 秒心跳可能也插了一拍，所以允许 1~2 秒）
-    const total = (s) => {
-      const m = String(s).match(/丨 (\d+):(\d+)\s+\(/);
-      return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
-    };
-    const d = total(t1) - total(t2);
-    check('倒计时每秒都在走（拨快 1 秒 → 秒数减 1~3）',
-      d >= 1 && d <= 3, `${JSON.stringify(t1)} → ${JSON.stringify(t2)}（差 ${d} 秒）`);
+    await new Promise((r) => setTimeout(r, 20));
+    check('本地跨过 1 个周期 → 剩余% 自己 +1（纯本地推算）',
+      /丨26%/.test(status.textContent), JSON.stringify(status.textContent));
+    check('第二行始终只有请求延迟，不带周期信息',
+      /^100  丨26%\n300ms$/.test(status.textContent), JSON.stringify(status.textContent));
   }
 
-  // 无限档显示 ∞（没给回升速度时不显示倒计时那一截）
+  // 无限档显示 ∞（没给回升速度时也照样只显示点数丨剩余% + 延迟）
   globalThis.fetch = (url, opts) => {
     fetchCalls.push({ url, body: opts?.body });
     if (url === '/nai_cloud/check') {
@@ -1863,7 +1889,7 @@ const SNIP = makeNode({ ...base });
         const text = JSON.parse(opts.body).text;
         return Promise.resolve({ json: async () => ({
           ok: true, hits: ['厚涂'],
-          text: text.replace('厚涂', '0.75::artist:cogecha::'),
+          text: text.replace('厚涂', '0.75::artist:fourth artist::'),
         }) });
       }
       return Promise.resolve({ json: async () => ({ ok: true, items: SNIPPET_ITEMS }) });
@@ -1877,8 +1903,8 @@ const SNIP = makeNode({ ...base });
     expandBtn.click();
     await new Promise((r) => setTimeout(r, 20));
     check('点「展开写回」后正面提示词里的别名变成实际词',
-      posEl.value === '1girl, 0.75::artist:cogecha::, solo', posEl.value);
-    check('负面提示词也会展开', negEl.value === 'low quality, 0.75::artist:cogecha::', negEl.value);
+      posEl.value === '1girl, 0.75::artist:fourth artist::, solo', posEl.value);
+    check('负面提示词也会展开', negEl.value === 'low quality, 0.75::artist:fourth artist::', negEl.value);
     check('展开走的是后端接口（不在前端重复实现）',
       fetchCalls.some((f) => f.url === '/nai_quick/expand' && f.body));
   }
@@ -1908,6 +1934,70 @@ check('别的节点的事件不显示种子', seedLine.textContent === '');
 executedHandlers[0]({ detail: { node: a.node.id, output: { nai_seed: [3735179129] } } });
 check('本次种子显示出来了', /3735179129/.test(seedLine.textContent), seedLine.textContent);
 check('种子在面板里可选中复制', /user-select: text|user-select:text/.test(seedLine.style.cssText));
+
+// ---- 自定义尺寸（设置里「宽 * 高」那一行）----
+{
+  const n = makeNode({ ...base });
+  const rowEl = n.dom.find((d) => d.name === 'nai_size_custom')?.el;
+  const box = rowEl?.children?.[0];
+  check('自定义尺寸那一行挂上了（标签 + 两个数字框）',
+    box?.children?.map((c) => c.tagName).join(',') === 'SPAN,INPUT,SPAN,INPUT',
+    String(box?.children?.map((c) => c.tagName).join(',')));
+  check('两个数字框就写在一个格子里（并排一行，中间是颗星）',
+    box?.children?.[2]?.textContent === '*', String(box?.children?.[2]?.textContent));
+  // 值是 0 = 跟随档位 → 框里显示当前档位（常规图竖图 832×1216）
+  check('没填过时框里显示档位预设（832 × 1216）',
+    box?.children[1].value === '832' && box?.children[3].value === '1216',
+    `${box?.children[1].value}×${box?.children[3].value}`);
+  // 这两个真控件必须藏起来，否则会漏在设置外面变成两行（2026-10-31 用户报过）
+  check('两个真数字框被藏起来了（界面上只留设置里那一行）',
+    n.node.widgets.find((w) => w.name === 'size_width').hidden === true
+    && n.node.widgets.find((w) => w.name === 'size_height').hidden === true);
+
+  const wW = n.node.widgets.find((w) => w.name === 'size_width');
+  const wH = n.node.widgets.find((w) => w.name === 'size_height');
+  const estEl = n.dom.find((d) => d.name === 'naiq_panel').el.children[0];
+
+  // 改数字 → 面板按新尺寸算（1280×1024 @28 步 = 25 点）
+  wW.value = 1280; wH.value = 1024;
+  n.node.onWidgetChanged('size_width', 1280, 0, wW);
+  const est = estEl.textContent.split('\n');
+  check('改了数字 → 面板显示「自定义」并换成新尺寸',
+    /^1280×1024 · 自定义/.test(est[0]), est[0]);
+  check('改了数字 → 预计消耗跟着变（25）', /^预计消耗：25( 或 25)?$/.test(est[1]), est[1]);
+
+  // 点档位 → 用官方预设覆盖这两个框（用户明确要"覆盖"）
+  const tw = n.node.widgets.find((w) => w.name === 'size_tier');
+  tw.value = '大图';
+  n.node.onWidgetChanged('size_tier', '大图', '常规图', tw);
+  check('点档位 → 自定义值被预设覆盖（大图竖图 1024×1536）',
+    wW.value === 1024 && wH.value === 1536, `${wW.value}×${wH.value}`);
+
+  // 填的不是 64 的倍数 → 当场吸附（1000 → 1024）
+  const left = box.children[1];
+  left.value = '1000';
+  left.fire('change');
+  check('填 1000 会被吸附成 1024（NAI 要求 64 的倍数）',
+    wW.value === 1024 && left.value === '1024', `值=${wW.value} 框里=${left.value}`);
+}
+
+// ---- 壁纸档（官方只有竖/横，1088×1920 / 1920×1088 = 最接近 1080p 的 64 倍数）----
+{
+  const n = makeNode({ ...base, size_tier: '壁纸', size_direction: '横图' });
+  const t = n.dom.find((d) => d.name === 'naiq_panel').el.children[0].textContent.split('\n');
+  check('壁纸横 = 1920×1088', /^1920×1088/.test(t[0]), t[0]);
+  check('壁纸横的点数（40）', /^预计消耗：40/.test(t[1]), t[1]);
+
+  const n2 = makeNode({ ...base, size_tier: '壁纸', size_direction: '竖图' });
+  const t2 = n2.dom.find((d) => d.name === 'naiq_panel').el.children[0].textContent.split('\n');
+  check('壁纸竖 = 1088×1920', /^1088×1920/.test(t2[0]), t2[0]);
+
+  // 壁纸没有方图 → 退回横图，并在面板里说一声（文案里的"图"字会被缩掉，所以只查"无方"）
+  const n3 = makeNode({ ...base, size_tier: '壁纸', size_direction: '方图' });
+  const t3 = n3.dom.find((d) => d.name === 'naiq_panel').el.children[0].textContent.split('\n');
+  check('壁纸 + 方图 → 退回横图 1920×1088', /^1920×1088/.test(t3[0]), t3[0]);
+  check('退回时面板里有说明', /无方/.test(t3[0]), t3[0]);
+}
 
 console.log(failure === 0 ? '\n全部通过' : `\n${failure} 项失败`);
 process.exit(failure === 0 ? 0 : 1);

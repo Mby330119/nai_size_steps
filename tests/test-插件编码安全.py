@@ -31,7 +31,7 @@ import io
 import pathlib
 import sys
 
-COMFY = pathlib.Path(r"E:\mby33\Documents\ComfyUI\ComfyUI")
+COMFY = COMFY_ROOT
 PLUGINS = COMFY / "custom_nodes"
 DIRS = ["nai_size_steps", "anima_quick", "ComfyUI-NovelAI-Cloud", "anima_size_selector"]
 

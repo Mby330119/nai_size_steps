@@ -27,7 +27,7 @@ import sys
 import time as real_time
 from pathlib import Path
 
-COMFY = Path(r"E:\mby33\Documents\ComfyUI\ComfyUI")
+COMFY = COMFY_ROOT
 sys.path.insert(0, str(COMFY))
 spec = importlib.util.spec_from_file_location(
     "nai_api_lock", COMFY / "custom_nodes" / "ComfyUI-NovelAI-Cloud" / "nai_api.py")

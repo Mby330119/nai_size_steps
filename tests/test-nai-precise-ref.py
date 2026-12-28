@@ -25,8 +25,8 @@ import sys
 
 from PIL import Image
 
-NODE_DIR = r"E:\mby33\Documents\ComfyUI\ComfyUI\custom_nodes\nai_size_steps"
-sys.path.insert(0, r"E:\mby33\Documents\ComfyUI\ComfyUI")
+NODE_DIR = PLUGIN_DIR_S
+sys.path.insert(0, COMFY_ROOT_S)
 
 spec = importlib.util.spec_from_file_location("nai_quick_mod", os.path.join(NODE_DIR, "nai_quick.py"))
 nq = importlib.util.module_from_spec(spec)
@@ -152,13 +152,13 @@ check("保真度滑杆生效（0.8 → secondary 0.2）",
 check("保真度不会漏进 information_extracted（那边必须是 1.0）",
       q["parameters"]["director_reference_information_extracted"] == [1.0])
 
-# ---- 3.5) 模型：精确参考只支持 V4.5，选 V5 时自动落回 V4.5 ----
-q = run(model="V5 完整版")
-check("模型选 V5 + 有参考图 → 自动改用 V4.5 完整版",
-      q["model"] == "nai-diffusion-4-5-full", q["model"])
-q = run(model="V5 策展版")
-check("模型选 V5 策展版 + 有参考图 → 自动改用 V4.5 策展版",
-      q["model"] == "nai-diffusion-4-5-curated", q["model"])
+# ---- 3.5) 模型：2026-11-25 实测 V5 已支持精确参考，选谁就用谁 ----
+q = run(model="V5 完整版", reference="ref_a.png")
+check("模型选 V5 + 有参考图 → 保持 V5 完整版",
+      q["model"].startswith("nai-diffusion-5"), q["model"])
+check("V5 + 参考图 → 仍然带 director_reference 字段",
+      bool(q["parameters"].get("director_reference_images")),
+      str(q["parameters"].get("director_reference_images")))
 q = run(model="V5 完整版", reference=nq.NO_REFERENCE)
 check("不带参考图时 V5 照旧（不擅自换模型）",
       q["model"] == "nai-diffusion-5-full", q["model"])

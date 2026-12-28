@@ -26,8 +26,8 @@ import torch
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-NODE_DIR = r"E:\mby33\Documents\ComfyUI\ComfyUI\custom_nodes\nai_size_steps"
-sys.path.insert(0, r"E:\mby33\Documents\ComfyUI\ComfyUI")
+NODE_DIR = PLUGIN_DIR_S
+sys.path.insert(0, COMFY_ROOT_S)
 sys.path.insert(0, NODE_DIR)
 
 spec = importlib.util.spec_from_file_location("nai_save_mod", os.path.join(NODE_DIR, "nai_save.py"))
@@ -35,7 +35,7 @@ mod = importlib.util.module_from_spec(spec)
 sys.modules["nai_save_mod"] = mod
 spec.loader.exec_module(mod)
 
-OUT = r"E:\mby33\Documents\ComfyUI\ComfyUI\output"
+OUT = str(COMFY_ROOT / "output")
 SUBFOLDER = "_测试NAI保存"
 PREFIX = f"{SUBFOLDER}/{{positive}}"
 created = []
@@ -50,8 +50,8 @@ if os.path.isdir(_clean_dir):
         except OSError:
             pass
 # 用户真实的那种提示词：含 ::(非法字符) 、换行、超长
-LONG_PROMPT = (",satono diamond(umamusume), horse ears,\n\n"
-               "0.75::artist:ningen mame::, 0.75::artist:chen bin::, year 2023,\n"
+LONG_PROMPT = (",sample char(sample work), horse ears,\n\n"
+               "0.75::artist:sample artist::, 0.75::artist:other artist::, year 2023,\n"
                "1girl, solo, kneeling on bed, used condom on top of head, "
                + "x" * 400)
 
@@ -104,7 +104,7 @@ check("signed_hash 没丢", "signed_hash" in im.info["Comment"])
 check("没写进令牌字段（原样保存本来就没有）", "pst-" not in json.dumps(im.info))
 
 # ---- 2. 文件名 = 正面提示词 ----
-check("文件名用了正面提示词（不是 nai_00001）", "satono diamond(umamusume)" in info0["filename"],
+check("文件名用了正面提示词（不是 nai_00001）", "sample char(sample work)" in info0["filename"],
       info0["filename"][:70] + "…")
 check("非法字符被替换掉（NAI 的 :: 权重语法里全是冒号）",
       ":" not in info0["filename"] and "/" not in info0["filename"] and "\\" not in info0["filename"])

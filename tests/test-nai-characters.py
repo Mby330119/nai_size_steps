@@ -24,8 +24,8 @@ import sys
 
 from PIL import Image
 
-NODE_DIR = r"E:\mby33\Documents\ComfyUI\ComfyUI\custom_nodes\nai_size_steps"
-sys.path.insert(0, r"E:\mby33\Documents\ComfyUI\ComfyUI")
+NODE_DIR = PLUGIN_DIR_S
+sys.path.insert(0, COMFY_ROOT_S)
 
 spec = importlib.util.spec_from_file_location("nai_quick_mod", os.path.join(NODE_DIR, "nai_quick.py"))
 nq = importlib.util.module_from_spec(spec)
